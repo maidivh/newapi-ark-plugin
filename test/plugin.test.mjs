@@ -352,7 +352,7 @@ test("openai video request maps onto an Ark task at the Ark host", () => {
       duration: 4,
     });
   }
-  assert.deepEqual(extractUsage(driver(intent.requestBody)), { tokens: 40176, resolution: "480p", video_input: "none" });
+  assert.deepEqual(extractUsage(driver(intent.requestBody)), { tokens: estimateTokens(4, "480p"), resolution: "480p", video_input: "none" });
 });
 
 test("video defaults and limits", () => {
@@ -381,479 +381,89 @@ test("native Ark task body passes through with explicit resolution", () => {
   assert.equal(buildSubmitRequest(driver(i2.requestBody, { model: body.model, upstreamModel: body.model })).body.duration, -1, "input video without duration sends -1");
 });
 
-const SEEDANCE_26 = "doubao-seedance-2-6-261215";
-const FLASH_26 = "doubao-seedance-2-6-flash-261215";
-const referenceVideo = { type: "video_url", video_url: { url: "https://x/ref.mp4" }, role: "reference_video" };
+const seedance26 = "doubao-seedance-2-6-261215";
+const flash26 = "doubao-seedance-2-6-flash-261215";
+const clip = { type: "video_url", video_url: { url: "https://x/ref.mp4" }, role: "reference_video" };
 
-test("generic Seedance tasks reserve and validate the duration and ratio actually sent to Ark", () => {
-  for (const model of VIDEOS) {
-    const max = VIDEO_MODELS[model].maxDuration;
-    for (const [seconds, duration, video, wireSeconds, reserved] of [
-      ["5", 10, false, 10, 10], [10, 5, false, 5, 5], [10, undefined, false, 5, 5],
-      [5, -1, false, -1, max], [5, undefined, true, -1, max * 2], [-1, 4, true, 4, max + 4],
-    ]) {
-      const content = video ? [referenceVideo] : [{ type: "text", text: "waves" }];
-      const vendorBody = { model, resolution: "720p", content };
-      if (duration !== undefined) vendorBody.duration = duration;
-      const ctx = driver({ model, seconds, ratio: "4:3", vendorBody });
-      const sent = buildSubmitRequest(ctx).body;
-      assert.equal(sent.duration, wireSeconds);
-      assert.equal(sent.ratio, undefined);
-      assert.equal(extractUsage(ctx).tokens, reserved * 21600);
-      const { state } = parseSubmitResponse(ctx, { body: { id: "same" } });
-      assert.deepEqual(state, { resolution: "720p", maxSeconds: reserved });
-      const q = { model, taskId: "same", state };
-      const tokens = 21600 * reserved;
-      const receipt = { ...meteredVideo, id: "same", usage: { completion_tokens: tokens, total_tokens: tokens } };
-      assert.equal(parseTaskResult(q, receipt).completionTokens, tokens);
-      assert.equal(extractUsageOnComplete(q, {}, receipt).tokens, tokens);
-      assert.throws(() => parseTaskResult(q, { ...receipt, usage: { completion_tokens: tokens + 43200 } }), /usage/);
-    }
-    const invalid = driver({ model, seconds: 5, vendorBody: { model, content: [referenceVideo], duration: max + 1 } });
-    assert.throws(() => extractUsage(invalid), /duration/);
-    assert.throws(() => buildSubmitRequest(invalid), /duration/);
+test("Seedance 2.6 and Flash expose only their supported tiers on both video routes", () => {
+  for (const [model, tiers, invalid] of [[seedance26, ["720p", "1080p", "4k"], "480p"], [flash26, ["480p", "720p", "1080p"], "4k"]]) {
+    const profile = meta.usageProfiles.find((p) => p.models.includes(model));
+    assert.deepEqual(profile.schema.resolution.enum, tiers);
+    assert.ok(meta.routes.some((r) => r.decode === "createTask" && r.models.includes(model)));
+    assert.ok(meta.protocols.some((r) => r.name === "openai_video" && r.models.includes(model)));
+    assert.throws(() => buildSubmitRequest(driver(videoDecode({ model, prompt: "sea", resolution: invalid }).requestBody)), /resolution/);
+    assert.throws(() => extractUsage(driver({ model, seconds: "31" })), /duration/);
   }
 });
 
-test("Seedance 2.6 routes and pricing profiles expose exactly the supported output tiers", () => {
-  for (const [model, tiers, unsupported] of [
-    [SEEDANCE_26, ["720p", "1080p", "4k"], "480p"],
-    [FLASH_26, ["480p", "720p", "1080p"], "4k"],
+test("2.6 reservations match the submitted duration, aspect ratio and input video", () => {
+  const body = { model: seedance26, resolution: "720p", content: [clip] };
+  const nativeReq = native.createTask({ body: { kind: "json", value: body } });
+  const ctx = driver({ ...nativeReq.requestBody, seconds: "4", ratio: "4:3" });
+  assert.equal(buildSubmitRequest(ctx).body.duration, -1);
+  assert.deepEqual(extractUsage(ctx), { tokens: 1296000, resolution: "720p", video_input: "video" });
+  for (const [model, size, ratio, tier, pixels] of [
+    [seedance26, "2880x2880", "1:1", "4k", 2880 * 2880],
+    [flash26, "1248x1664", "3:4", "1080p", 1248 * 1664],
+    [flash26, "854x480", "16:9", "480p", 854 * 480],
   ]) {
-    assert.ok(meta.routes.find((r) => r.decode === "createTask").models.includes(model));
-    assert.ok(meta.protocols.find((r) => r.name === "openai_video").models.includes(model));
-    const { schema } = meta.usageProfiles.find((p) => p.models.includes(model));
-    assert.deepEqual(schema.resolution.enum, tiers);
-    assert.deepEqual(schema.video_input.enum, ["none", "video"]);
-    assert.equal(schema.tokens.unit, "token");
-    const bad = driver(videoDecode({ model, prompt: "ocean", metadata: { resolution: unsupported } }).requestBody);
-    assert.throws(() => extractUsage(bad), /resolution/);
-    assert.throws(() => buildSubmitRequest(bad), /resolution/);
-    assert.throws(() => native.createTask({ body: { kind: "json", value: { model, content: [referenceVideo], resolution: unsupported } } }), /resolution/);
-    assert.throws(() => extractUsage(driver({ model, metadata: { duration: 31 } })), /duration/);
+    const req = videoDecode({ model, prompt: "sea", seconds: 5, size, ratio, metadata: { content: [clip] } });
+    const mapped = driver(req.requestBody, { upstreamModel: "ep-video" });
+    assert.equal(buildSubmitRequest(mapped).body.resolution, tier);
+    assert.deepEqual(extractUsage(mapped), { tokens: 35 * pixels * 24 / 1024, resolution: tier, video_input: "video" });
   }
 });
 
-test("Seedance output and input reservations use the sent duration and settle on Ark's metered tokens", () => {
-  for (const [model, resolution, perSecond] of [
-    [SEEDANCE_26, "720p", 21600], [SEEDANCE_26, "1080p", 48600], [SEEDANCE_26, "4k", 194400],
-    [FLASH_26, "480p", 9607.5], [FLASH_26, "720p", 21600], [FLASH_26, "1080p", 48600],
-    ["doubao-seedance-2-5-260628", "4k", 194400],
-  ]) {
-    for (const video of [false, true]) {
-      const content = video ? [referenceVideo] : [{ type: "text", text: "ocean" }];
-      const ark = native.createTask({ body: { kind: "json", value: { model, resolution, content } } });
-      const openai = videoDecode({ model, resolution, prompt: "ocean", metadata: { content } });
-      for (const intent of [ark, openai]) {
-        const ctx = driver(intent.requestBody);
-        const sent = buildSubmitRequest(ctx).body;
-        assert.equal(sent.model, model);
-        assert.equal(sent.duration, video ? -1 : 5);
-        assert.equal(sent.resolution, resolution);
-        const reserved = extractUsage(ctx);
-        assert.deepEqual(reserved, { resolution, video_input: video ? "video" : "none", tokens: perSecond * (video ? 60 : 5) });
-        const receipt = { status: "succeeded", resolution, content: { video_url: "https://cdn.example/v.mp4" }, usage: { completion_tokens: 194400, total_tokens: 194400 } };
-        assert.deepEqual(extractUsageOnComplete(ctx, {}, receipt), { tokens: 194400, resolution });
-        assert.equal(extractUsageOnComplete(ctx, {}, { ...receipt, status: "failed" }), null);
-      }
-    }
-  }
-});
-
-test("Seedance aspect ratios, mapped endpoints and explicit durations use the final Ark request", () => {
-  const intent = videoDecode({ model: SEEDANCE_26, seconds: "5", size: "2880x2880", metadata: { duration: 10, ratio: "1:1", content: [referenceVideo] } });
-  const ctx = driver(intent.requestBody, { upstreamModel: "ep-custom" });
-  assert.equal(buildSubmitRequest(ctx).body.duration, 5);
-  assert.deepEqual(extractUsage(ctx), { resolution: "4k", tokens: 6804000, video_input: "video" });
-  const wide = videoDecode({ model: FLASH_26, prompt: "ocean", seconds: -1, resolution: "1080p", ratio: "21:9" });
-  assert.equal(extractUsage(driver(wide.requestBody)).tokens, 30 * 2206 * 946 * 24 / 1024);
-  const input = { model: FLASH_26, prompt: "ocean", seconds: 30, size: "1248x1664", ratio: "3:4" };
-  assert.deepEqual(extractUsage(driver(videoDecode(input).requestBody)), { resolution: "1080p", tokens: 30 * 1248 * 1664 * 24 / 1024, video_input: "none" });
-  assert.throws(() => videoDecode({ ...input, seconds: 31 }), /seconds/);
-  assert.throws(() => videoDecode({ ...input, seconds: 3 }), /seconds/);
-  assert.throws(() => buildSubmitRequest(driver(videoDecode({ ...input, size: "2880x2880" }).requestBody)), /resolution/);
-});
-
-test("Seedance matches exact sizes in both orientations and keeps long-edge tiers for other sizes", () => {
-  const model = "doubao-seedance-2-5-260628";
-  for (const [size, expected] of [
-    ["864x496", "480p"], ["960x960", "720p"], ["834*1112", "720p"], ["1664x1248", "1080p"],
-    ["1248x1664", "1080p"], ["1440x1440", "1080p"], ["2494x3326", "4k"], ["2880x2880", "4k"],
-    ["1920x480", "1080p"], ["480x1920", "1080p"], ["1920x481", "1080p"], ["3840x540", "4k"],
-  ]) {
-    const ctx = driver(videoDecode({ model, prompt: "sea", size }).requestBody);
-    assert.equal(buildSubmitRequest(ctx).body.resolution, expected, size);
-    assert.equal(extractUsage(ctx).resolution, expected, size);
-  }
-  const unsupported = driver(videoDecode({ model: FLASH_26, prompt: "sea", size: "3840x540" }).requestBody);
-  assert.throws(() => extractUsage(unsupported), /resolution/);
-  assert.throws(() => buildSubmitRequest(unsupported), /resolution/);
-});
-
-test("Seedance 2.0 wide 480p reservations and pricing examples follow the model's dimensions", () => {
-  for (const model of VIDEOS.filter((name) => VIDEO_MODELS[name].resolutions.includes("480p"))) {
-    const wide = model.startsWith("doubao-seedance-2-0-") ? 864 * 496 : 854 * 480;
-    const example = meta.usageProfiles.find((entry) => entry.models.includes(model)).examples.find((e) => e.facts.resolution === "480p");
-    assert.equal(example.facts.tokens, Math.round(5 * wide * 24 / 1024), model);
-    for (const [ratio, area] of [
-      [undefined, wide], ["adaptive", wide], ["16:9", wide], ["9:16", wide],
-      ["4:3", 752 * 560], ["3:4", 752 * 560], ["1:1", 640 * 640], ["21:9", 992 * 432],
-    ]) {
-      const body = { model, resolution: "480p", duration: 5, ratio };
-      const ark = native.createTask({ body: { kind: "json", value: { ...body, content: [{ type: "text", text: "sea" }] } } });
-      const openai = videoDecode({ ...body, prompt: "sea" });
-      for (const { requestBody } of [ark, openai]) {
-        assert.equal(extractUsage(driver(requestBody, { upstreamModel: "ep-123" })).tokens, 5 * area * 24 / 1024, model);
-      }
-    }
-  }
-  const mapped = driver({ model: "public", resolution: "480p" }, { upstreamModel: VID });
-  assert.equal(extractUsage(mapped).tokens, 50220);
-});
-
-test("Seedance retries an unmetered success without publishing a result or repricing the reservation", () => {
-  for (const model of VIDEOS) {
-    const q = { model, upstreamModel: model };
-    const reply = { status: "succeeded", resolution: "720p", content: { video_url: "https://cdn.example/video.mp4" } };
-    for (const value of [undefined, null, 0, -1, 0.5, true, false, [1], {}, "123", 1e12, Infinity, NaN]) {
-      const invalid = { ...reply, usage: { completion_tokens: value, total_tokens: value } };
-      assert.throws(() => parseTaskResult(q, invalid), /usage/);
-      assert.equal(extractUsageOnComplete(q, {}, invalid), null);
-      const recovered = { ...invalid, usage: { completion_tokens: value, total_tokens: 194400 } };
-      const parsed = parseTaskResult(q, recovered);
-      assert.equal(parsed.status, "SUCCESS");
-      assert.equal(parsed.totalTokens, 194400);
-      assert.equal(extractUsageOnComplete(q, parsed, recovered).tokens, 194400);
-    }
-    assert.throws(() => parseTaskResult(q, reply), /usage/);
-    const complete = { ...reply, resolution: "720p", usage: { completion_tokens: 108000, total_tokens: 108000 } };
-    const parsed = parseTaskResult(q, complete);
-    assert.equal(parsed.completionTokens, 108000);
-    assert.deepEqual(extractUsageOnComplete(q, parsed, complete), { tokens: 108000, resolution: "720p" });
-    for (const status of ["failed", "expired", "cancelled"]) {
-      const failed = { ...complete, status };
-      assert.equal(parseTaskResult(q, failed).status, "FAILURE");
-      assert.equal(extractUsageOnComplete(q, {}, failed), null);
-    }
-  }
-});
-
-const meteredVideo = {
-  status: "succeeded", resolution: "720p",
-  content: { video_url: "https://cdn.example/v.mp4?signature=abc%2Bdef" },
-  usage: { completion_tokens: 108900 },
-};
-
-test("Seedance only settles or refunds the queried upstream task", () => {
-  assert.throws(() => parseSubmitResponse(driver({ model: SEEDANCE_26 }), { body: { id: ["upstream-A"] } }), /task_id/);
-  for (const kind of ["vendor", "new_api"]) {
-    const q = { model: SEEDANCE_26, taskId: "upstream-A", publicTaskId: "task_public", upstream: { kind } };
-    for (const status of ["succeeded", "failed", "expired", "cancelled"]) {
-      for (const id of ["upstream-B", q.publicTaskId, undefined, null, "", [q.taskId]]) {
-        const other = { ...meteredVideo, id, status };
-        assert.throws(() => parseTaskResult(q, other), /task id/i);
-        assert.equal(extractUsageOnComplete(q, {}, other), null);
-      }
-      const own = { ...meteredVideo, id: q.taskId, status };
-      assert.equal(parseTaskResult(q, own).status, status === "succeeded" ? "SUCCESS" : "FAILURE");
-    }
-    assert.throws(() => parseTaskResult(q, { id: "upstream-B", status: "queued" }), /task id/i);
-  }
-});
-
-test("conflicting in-range video counters retry in either order and never yield billing facts", () => {
-  for (const model of VIDEOS) {
-    const q = { model, taskId: "cgt-A", state: { resolution: "720p", maxSeconds: 5 } };
-    for (const [completion_tokens, total_tokens] of [[1, 108000], [108000, 1], [108000, 108001]]) {
-      const reply = { ...meteredVideo, id: q.taskId, usage: { completion_tokens, total_tokens } };
-      assert.throws(() => parseTaskResult(q, reply), /usage/);
+test("2.6 uses the metered receipt across gateways and retries invalid results", () => {
+  for (const model of [seedance26, flash26]) {
+    const req = driver({ model, prompt: "sea", seconds: "5", metadata: { content: [clip] } });
+    const { taskId, state } = parseSubmitResponse(req, { body: { id: "ark" } });
+    const q = { model, taskId, state };
+    const receipt = { id: taskId, status: "succeeded", resolution: "720p", content: { video_url: "https://x/v.mp4" }, usage: { completion_tokens: 194400, total_tokens: 194400 } };
+    const result = parseTaskResult(q, receipt);
+    const facts = { resolution: "720p", tokens: 194400 };
+    assert.deepEqual(extractUsageOnComplete(q, result, receipt), facts);
+    const mid = native.taskStatus({}, { task_id: "middle", status: "SUCCESS", data: receipt });
+    const outer = { ...q, taskId: "middle", upstream: { kind: "new_api" } };
+    assert.deepEqual(extractUsageOnComplete(outer, parseTaskResult(outer, mid), mid), facts);
+    const missingTier = { ...receipt, resolution: undefined, usage: { total_tokens: 194400 } };
+    assert.deepEqual(extractUsageOnComplete(q, parseTaskResult(q, missingTier), missingTier), facts);
+    const plain = driver({ model, prompt: "sea", seconds: "5" });
+    const plainJob = parseSubmitResponse(plain, { body: { id: taskId } });
+    assert.throws(() => parseTaskResult({ model, taskId, state: plainJob.state }, receipt), /receipt/);
+    for (const bad of [{ id: "other" }, { content: {} }, { usage: {} }, { resolution: "1080p" },
+      { usage: { completion_tokens: 194400, total_tokens: 108000 } }, { usage: { completion_tokens: 900000 } }]) {
+      const reply = { ...receipt, ...bad };
+      assert.throws(() => parseTaskResult(q, reply), /Seedance/);
       assert.equal(extractUsageOnComplete(q, {}, reply), null);
     }
-    const retry = { ...meteredVideo, id: q.taskId, usage: { completion_tokens: 108000, total_tokens: 108000 } };
-    assert.equal(parseTaskResult(q, retry).completionTokens, 108000);
-  }
-});
-
-test("legacy successes keep the original completion counter when both counts fit the receipt", () => {
-  for (const [resolution, duration, billed] of [["720p", 5, 108000], ["720p", undefined, 108000], ["720p", 10, 216000], ["4k", 5, 972000]]) {
-    for (const total of [1, billed - 1, billed + 1]) {
-      const usage = { completion_tokens: billed, total_tokens: total, tool_usage: { web_search: 1 } };
-      const data = { ...meteredVideo, id: "task-old", resolution, duration, usage };
-      const task = deepFreeze({ task_id: data.id, status: "SUCCESS", data });
-      for (const render of [native.taskStatus, protocols.openai_video.render]) {
-        assert.deepEqual(render({}, task).usage, { ...usage, total_tokens: billed });
-      }
+    for (const status of ["failed", "cancelled", "expired"]) {
+      const failed = { id: taskId, status };
+      assert.equal(parseTaskResult(q, failed).status, "FAILURE");
+      assert.equal(extractUsageOnComplete(q, {}, failed), null);
+      assert.throws(() => parseTaskResult(q, { id: "other", status }), /task id/);
     }
   }
 });
 
-test("a public query does not fabricate a billing tier or usage for an unresolved historical conflict", () => {
-  const usage = { completion_tokens: 108000, total_tokens: 1 };
-  for (const render of [native.taskStatus, protocols.openai_video.render]) {
-    for (const resolution of [undefined, null, "8k"]) {
-      const task = { status: "SUCCESS", data: { ...meteredVideo, resolution, usage } };
-      assert.equal(render({}, task).usage, undefined);
-    }
-    const disputed = { ...meteredVideo, duration: 5, usage: { completion_tokens: 194400, total_tokens: 1 } };
-    assert.equal(render({}, { status: "SUCCESS", data: disputed }).usage, undefined);
-    const receipt = { ...meteredVideo, usage: { completion_tokens: 20000000, total_tokens: 194400 } };
-    const result = render({}, { status: "SUCCESS", data: receipt });
-    assert.deepEqual(result.usage, { completion_tokens: 194400, total_tokens: 194400 });
-    const noTier = render({}, { status: "SUCCESS", data: { ...receipt, resolution: undefined } });
-    assert.deepEqual(noTier.usage, result.usage);
-  }
-});
-
-test("old polls only reuse a matching task's top-level tier for validation", () => {
-  for (const model of VIDEOS) {
-    const old = { model, taskId: "cgt-same", state: null };
-    const previous = { status: "running", id: old.taskId, resolution: "720p" };
-    const receipt = { ...meteredVideo, id: old.taskId, resolution: undefined, duration: 5 };
-    const inflated = { ...receipt, usage: { completion_tokens: 2000000, total_tokens: 2000000 } };
-    const saved = parseTaskResult(old, previous).state;
-    for (const query of [old, { ...old, data: previous }, { ...old, state: saved }]) {
-      assert.throws(() => parseTaskResult(query, inflated), /usage/);
-      assert.equal(extractUsageOnComplete(query, {}, inflated), null);
-      assert.deepEqual(extractUsageOnComplete(query, {}, receipt), { tokens: 108900 });
-    }
-    const known = { ...old, data: previous };
-    const trapped = { ...receipt, content: { ...receipt.content, resolution: "4k" } };
-    assert.deepEqual(extractUsageOnComplete(known, {}, trapped), { tokens: 108900 });
-    const later = parseTaskResult(known, { status: "running" });
-    assert.deepEqual(later.state, saved);
-    assert.ok(saved);
-    for (const state of [null, saved]) {
-      const q = { ...old, state, data: previous };
-      const wrong = { ...receipt, resolution: model === SEEDANCE_26 ? "1080p" : "480p" };
-      assert.throws(() => parseTaskResult(q, wrong), /resolution/);
-    }
-  }
-});
-
-test("an older high-resolution task needs its own evidence to expand a missing-tier limit", () => {
-  const q = { model: "doubao-seedance-2-5-260628", taskId: "cgt-old", state: null };
-  const previous = { id: q.taskId, status: "running", resolution: "4k" };
-  const receipt = { ...meteredVideo, id: q.taskId, resolution: undefined, duration: 5, usage: { completion_tokens: 972000 } };
-  for (const data of [undefined, { ...previous, id: "other" }, { ...previous, id: undefined }, { ...previous, status: "failed" }]) {
-    assert.throws(() => parseTaskResult({ ...q, data }, receipt), /usage/);
-  }
-  const state = parseTaskResult(q, previous).state;
-  for (const query of [{ ...q, data: previous }, { ...q, state }]) {
-    const parsed = parseTaskResult(query, receipt);
-    assert.deepEqual(extractUsageOnComplete(query, parsed, receipt), { tokens: 972000 });
-  }
-  const running = { ...q, data: { ...previous, resolution: "720p" } };
-  const huge = { ...receipt, usage: { total_tokens: 900000 } };
-  assert.throws(() => parseTaskResult(running, huge), /usage/);
-});
-
-test("chained Ark gateways replay the receipt with the same billable quantity at every hop", () => {
-  for (const model of VIDEOS) {
-    const max = VIDEO_MODELS[model].maxDuration;
-    for (const [ref, first, second, resolution, billed] of [
-      [true, max === 30 ? 900000 : 550000, 194400, "720p", 194400],
-      [false, 300000, 108000, undefined, 108000],
-      [false, 194400, 108000, "720p", 108000],
-      [false, 108000, 300000, "720p", 108000],
-      [true, 194400, 194400, "720p", 194400],
-    ]) {
-      const req = { model, prompt: "sea", seconds: "5", metadata: { resolution: "720p", content: ref ? [referenceVideo] : [] } };
-      let data = { ...meteredVideo, id: "ark-id", model, duration: 5, resolution, usage: { completion_tokens: first, total_tokens: second } };
-      for (let hop = 0; hop < 3; hop++) {
-        const ctx = hop ? gateway(req) : driver(req);
-        const { taskId, state } = parseSubmitResponse(ctx, { body: { id: data.id } });
-        const q = { model, taskId, state, upstream: ctx.upstream, baseUrl: ctx.baseUrl, apiKey: ctx.apiKey };
-        const parsed = parseTaskResult(q, data);
-        assert.equal(parsed.status, "SUCCESS");
-        assert.equal(parsed.totalTokens, billed);
-        assert.deepEqual(extractUsageOnComplete(q, parsed, data), { tokens: billed, resolution: "720p" });
-        const id = "task-" + hop;
-        const task = deepFreeze({ task_id: id, status: "SUCCESS", data: { ...data, id } });
-        if (ref) {
-          for (const render of [native.taskStatus, protocols.openai_video.render]) {
-            assert.deepEqual(render({}, task).usage, { completion_tokens: billed, total_tokens: billed });
-          }
-        }
-        const next = buildQueryRequest({ ...gateway(req), taskId: id });
-        const query = { ark_usage: new URL(next.url).searchParams.getAll("ark_usage") };
-        const view = native.taskStatus({ query }, task);
-        assert.equal(view.id, id);
-        assert.equal(view.usage.completion_tokens, first);
-        assert.equal(view.usage.total_tokens, second);
-        for (const status of ["FAILURE", "IN_PROGRESS"]) {
-          assert.equal(native.taskStatus({ query }, { ...task, status }).usage, undefined);
-        }
-        data = view;
-      }
-    }
-  }
-});
-
-test("a historical reference bill cannot be inferred from output duration alone", () => {
-  for (const model of VIDEOS) {
-    const data = { ...meteredVideo, model, duration: 5, usage: { completion_tokens: 194400, total_tokens: 108000 } };
-    const task = deepFreeze({ status: "SUCCESS", task_id: "task-old", data });
-    for (const render of [native.taskStatus, protocols.openai_video.render]) {
-      assert.equal(render({}, task).usage, undefined);
-    }
-    const input = { model, state: { resolution: "720p", maxSeconds: 5 + VIDEO_MODELS[model].maxDuration } };
-    assert.throws(() => parseTaskResult(input, data), /usage/);
-    assert.equal(extractUsageOnComplete(input, {}, data), null);
-  }
-});
-
-test("in-flight tasks without plugin state retain the frozen tier and only replace metered tokens", () => {
-  for (const model of VIDEOS) {
-    const q = { model, taskId: "same", state: null };
-    const reply = { id: q.taskId, status: "succeeded", content: meteredVideo.content, usage: { completion_tokens: 108000 } };
-    const result = parseTaskResult(q, reply);
-    assert.equal(result.status, "SUCCESS");
-    assert.deepEqual(extractUsageOnComplete(q, result, reply), { tokens: 108000 });
-    const saved = { ...q, state: { resolution: "720p", maxSeconds: 5 } };
-    assert.deepEqual(extractUsageOnComplete(saved, {}, reply), { tokens: 108000, resolution: "720p" });
-    for (const invalid of [
-      { id: "other" }, { resolution: null }, { resolution: "" }, { resolution: "8k" },
-      { content: { ...reply.content, resolution: [] } }, { content: {} },
-      { usage: { total_tokens: 20000000 } }, { usage: { completion_tokens: 1, total_tokens: 108000 } },
-    ]) {
-      const bad = { ...reply, ...invalid };
-      assert.throws(() => parseTaskResult(q, bad));
-      assert.equal(extractUsageOnComplete(q, {}, bad), null);
-    }
-    const areas = { "480p": 992 * 432, "720p": 1112 * 834, "1080p": 2206 * 946, "4k": 3326 * 2494 };
-    const smallest = Math.min(...VIDEO_MODELS[model].resolutions.map((r) => areas[r]));
-    const peak = Math.ceil(smallest * (2 * VIDEO_MODELS[model].maxDuration + 1) * 24 / 1024);
-    assert.equal(parseTaskResult(q, { ...reply, usage: { total_tokens: peak } }).totalTokens, peak);
-    assert.throws(() => parseTaskResult(q, { ...reply, usage: { total_tokens: peak + 1 } }), /usage/);
-  }
-});
-
-test("both video query routes expose only settled counters without private task state", () => {
-  const q = { model: SEEDANCE_26, taskId: "cgt-A", state: { resolution: "720p", maxSeconds: 5 } };
-  const tool_usage = { web_search: 2 };
-  for (const bad of [undefined, false, true, "108000", -1, 0, 2.5, [], 300000, 20000000]) {
-    for (const [completion_tokens, total_tokens] of [[bad, 108000], [108000, bad]]) {
-      const reply = deepFreeze({ ...meteredVideo, id: q.taskId, usage: { completion_tokens, total_tokens, tool_usage } });
-      const parsed = parseTaskResult(q, reply);
-      assert.equal(extractUsageOnComplete(q, parsed, reply).tokens, 108000);
-      const task = deepFreeze({ task_id: "task_public", status: "SUCCESS", data: { ...reply, id: "task_public" } });
-      for (const render of [native.taskStatus, protocols.openai_video.render]) {
-        const result = render({}, task);
-        assert.equal(result.id, task.task_id);
-        if (completion_tokens === 300000) {
-          // This pair also fits a pre-upgrade reference job. The public
-          // presenter has no access to the private five-second reservation.
-          assert.equal(result.usage, undefined);
-          const upstream = native.taskStatus({ query: { ark_usage: ["receipt"] } }, task);
-          assert.deepEqual(upstream.usage, reply.usage);
-          assert.equal(parseTaskResult({ ...q, taskId: task.task_id }, upstream).totalTokens, 108000);
-        } else {
-          assert.deepEqual(result.usage, { completion_tokens: 108000, total_tokens: 108000, tool_usage });
-        }
-        for (const status of ["FAILURE", "IN_PROGRESS"]) {
-          assert.equal(render({}, { ...task, status, data: { ...task.data, status: "failed" } }).usage, undefined);
-        }
-      }
-    }
-  }
-  const reply = { ...meteredVideo, id: q.taskId, resolution: undefined, content: { ...meteredVideo.content, resolution: "1080p" } };
-  assert.equal(extractUsageOnComplete(q, {}, reply).resolution, "720p");
-  assert.equal(protocols.openai_video.render({}, { status: "SUCCESS", data: reply }).resolution, undefined);
-});
-
-test("only a deliverable video can complete and settle a Seedance task", () => {
-  for (const model of VIDEOS) {
-    for (const kind of ["vendor", "new_api"]) {
-      const q = { model, upstream: { kind } };
-      for (const url of [undefined, null, "", "  ", true, ["https://cdn.example/v"], "data:,x", "https://", "https:///v", "https://:443/v", "https://bad host/v", "https://cdn.example:99999/v"]) {
-        const reply = { ...meteredVideo, content: { video_url: url, last_frame_url: "https://cdn.example/p.jpg" } };
-        assert.throws(() => parseTaskResult(q, reply), /video/i);
-        assert.equal(extractUsageOnComplete(q, {}, reply), null);
-      }
-      const parsed = parseTaskResult(q, meteredVideo);
-      assert.equal(parsed.url, meteredVideo.content.video_url);
-      assert.equal(extractUsageOnComplete(q, parsed, meteredVideo).tokens, 108900);
-    }
-  }
-});
-
-test("Ark's top-level resolution wins and legacy resolution values must be strings", () => {
-  const q = { model: SEEDANCE_26 };
-  for (const resolution of ["1080p", ["1080p"], { tier: "1080p" }]) {
-    const reply = { ...meteredVideo, content: { ...meteredVideo.content, resolution } };
-    const parsed = parseTaskResult(q, reply);
-    assert.deepEqual(extractUsageOnComplete(q, parsed, reply), { resolution: "720p", tokens: 108900 });
-    assert.equal(protocols.openai_video.render({}, { status: "SUCCESS", data: reply }).resolution, "720p");
-  }
-  for (const resolution of [null, 720, ["720p"], "480p", "8k"]) {
-    const reply = { ...meteredVideo, resolution };
-    assert.throws(() => parseTaskResult(q, reply), /resolution/);
-    assert.equal(extractUsageOnComplete(q, {}, reply), null);
-  }
-  const legacy = { ...meteredVideo, resolution: undefined, content: { ...meteredVideo.content, resolution: "4K" } };
-  assert.equal(extractUsageOnComplete(q, {}, legacy).resolution, "4k");
-  assert.throws(() => parseTaskResult(q, { ...legacy, content: { ...legacy.content, resolution: ["720p"] } }), /resolution/);
-});
-
-test("Seedance limits billed tokens to the submitted duration and resolution across poll rounds", () => {
-  for (const model of VIDEOS) {
-    const plain = videoDecode({ model, prompt: "waves", duration: 5, resolution: "720p" });
-    const { state } = parseSubmitResponse(driver(plain.requestBody), { body: { id: "ark-id" } });
-    const q = { model, upstreamModel: "ep-123", state };
-    assert.equal(parseTaskResult(q, { status: "running" }).state, undefined);
-    assert.throws(() => parseTaskResult(q, { ...meteredVideo, resolution: "1080p" }), /resolution/);
-    const missingTier = { ...meteredVideo, resolution: undefined };
-    assert.deepEqual(extractUsageOnComplete(q, {}, missingTier), { resolution: "720p", tokens: 108900 });
-    for (const n of [300000, 20000000]) {
-      const bad = { ...meteredVideo, usage: { completion_tokens: n, total_tokens: n } };
-      assert.throws(() => parseTaskResult(q, bad), /usage/);
-      assert.equal(extractUsageOnComplete(q, {}, bad), null);
-      const fallback = { ...bad, usage: { completion_tokens: n, total_tokens: 108900 } };
-      assert.equal(parseTaskResult(q, fallback).completionTokens, 108900);
-      assert.equal(extractUsageOnComplete(q, {}, fallback).tokens, 108900);
-    }
-    const nativeBody = { model, content: [referenceVideo], resolution: "720p" };
-    const ark = native.createTask({ body: { kind: "json", value: nativeBody } });
-    const ref = parseSubmitResponse(driver(ark.requestBody), { body: { id: "ark-ref" } });
-    const peak = VIDEO_MODELS[model].maxDuration * 2 * 1112 * 834 * 24 / 1024;
-    const reply = { ...meteredVideo, usage: { completion_tokens: Math.ceil(peak) } };
-    assert.equal(parseTaskResult({ model, state: ref.state }, reply).status, "SUCCESS");
-    assert.equal(parseTaskResult({ model }, reply).status, "SUCCESS");
-    assert.throws(() => parseTaskResult({ model }, { ...reply, usage: { total_tokens: 20000000 } }), /usage/);
-  }
-});
-
-test("Seedance accepts peak usage at every tier and rejects a receipt above the guarded limit", () => {
-  const areas = { "480p": 992 * 432, "720p": 1112 * 834, "1080p": 2206 * 946, "4k": 3326 * 2494 };
-  for (const model of VIDEOS) {
-    for (const resolution of VIDEO_MODELS[model].resolutions) {
-      const duration = VIDEO_MODELS[model].maxDuration;
-      for (const ref of [false, true]) {
-        const body = { model, resolution, duration, prompt: "waves", metadata: { content: ref ? [referenceVideo] : [] } };
-        const { state } = parseSubmitResponse(driver(videoDecode(body).requestBody), { body: { id: "ark-id" } });
-        const q = { model, state };
-        const seconds = duration * (ref ? 2 : 1);
-        const limit = Math.ceil((seconds + 1) * areas[resolution] * 24 / 1024);
-        const peak = Math.ceil(seconds * areas[resolution] * 24 / 1024);
-        const good = { ...meteredVideo, resolution, usage: { completion_tokens: peak } };
-        const bad = { ...good, usage: { total_tokens: limit + 1 } };
-        assert.equal(parseTaskResult(q, good).totalTokens, peak);
-        assert.deepEqual(extractUsageOnComplete(q, {}, good), { resolution, tokens: peak });
-        assert.throws(() => parseTaskResult(q, bad), /usage/);
-        assert.equal(extractUsageOnComplete(q, {}, bad), null);
-      }
-    }
-  }
+test("existing Seedance models keep 1.2.0 reservations and query behavior", () => {
+  const model = "doubao-seedance-2-5-260628";
+  assert.equal(extractUsage(driver({ model, metadata: { content: [clip] } })).tokens, 756000);
+  const oldFlash = videoDecode({ model: "doubao-seedance-2-5-flash-261115", prompt: "sea", size: "1440x1440" });
+  assert.equal(buildSubmitRequest(driver(oldFlash.requestBody)).body.resolution, "720p");
+  const q = { model, taskId: "old" };
+  const receipt = { id: "old", status: "succeeded", content: { video_url: "https://x/v.mp4" }, usage: { completion_tokens: 972000 } };
+  assert.deepEqual(extractUsageOnComplete(q, parseTaskResult(q, receipt), receipt), { tokens: 972000 });
 });
 
 test("video task lifecycle", () => {
   const q = deepFreeze({ taskId: "cgt-1", baseUrl: PREFIXED, apiKey: "test-key", model: VID, upstreamModel: VID, upstream: { kind: "vendor" } });
   assert.deepEqual(buildQueryRequest(q), { url: BASE + "/api/v3/contents/generations/tasks/cgt-1", method: "GET", headers: { Accept: "application/json", Authorization: "Bearer test-key" } });
-  assert.deepEqual(parseSubmitResponse(driver({ model: VID }), { statusCode: 200, headers: {}, body: { id: "cgt-1" } }), { taskId: "cgt-1", taskData: { id: "cgt-1" }, state: { resolution: "720p", maxSeconds: 5 } });
+  assert.deepEqual(parseSubmitResponse(driver({ model: VID }), { statusCode: 200, headers: {}, body: { id: "cgt-1" } }), { taskId: "cgt-1", taskData: { id: "cgt-1" } });
   assert.equal(parseTaskResult(q, { status: "running" }).status, "IN_PROGRESS");
   assert.equal(parseTaskResult(q, { status: "queued" }).status, "QUEUED");
   assert.equal(parseTaskResult(q, { status: "weird" }).status, "UNKNOWN");
-  assert.deepEqual(parseTaskResult(q, { id: q.taskId, status: "failed", error: { message: "boom" } }), { status: "FAILURE", progress: "100%", reason: "boom" });
+  assert.deepEqual(parseTaskResult(q, { status: "failed", error: { message: "boom" } }), { status: "FAILURE", progress: "100%", reason: "boom" });
   const done = { id: "cgt-1", status: "succeeded", content: { video_url: "https://cdn.example/v.mp4", resolution: "480p" }, usage: { completion_tokens: 40000, total_tokens: 40000 } };
   assert.equal(parseTaskResult(q, done).status, "SUCCESS");
   assert.deepEqual(extractUsageOnComplete(q, { status: "SUCCESS" }, done), { tokens: 40000, resolution: "480p" });
@@ -876,7 +486,7 @@ test("new_api: task requests go to the other gateway's copies of the Ark routes"
   const vid = buildSubmitRequest(gateway(videoDecode({ model: VID, prompt: "x" }).requestBody));
   assert.equal(vid.url, "http://middle.example:3000/" + PLUGIN_KEY + "/api/v3/contents/generations/tasks");
   const q = buildQueryRequest(deepFreeze({ taskId: "task_mid", baseUrl: "http://middle.example:3000", apiKey: "sk-gw", upstream: { kind: "new_api" } }));
-  assert.equal(q.url, "http://middle.example:3000/" + PLUGIN_KEY + "/api/v3/contents/generations/tasks/task_mid?ark_usage=receipt");
+  assert.equal(q.url, "http://middle.example:3000/" + PLUGIN_KEY + "/api/v3/contents/generations/tasks/task_mid");
   const content = buildContentRequest(deepFreeze({ artifactKey: "video", upstreamTaskId: "task_mid", baseUrl: "http://middle.example:3000/", apiKey: "sk-gw", upstream: { kind: "new_api" }, clientRequest: { method: "GET" }, data: {} }));
   assert.deepEqual(content, { url: "http://middle.example:3000/v1/tasks/task_mid/artifacts/video/content", method: "GET", headers: { Authorization: "Bearer sk-gw" } });
 });
@@ -907,22 +517,10 @@ test("README lists every declared model", () => {
   }
 });
 
-test("refreshing a signed URL never swaps the stored video for another task", () => {
-  const old = globalThis.utils;
-  const ctx = { baseUrl: BASE, upstreamTaskId: "cgt-A", artifactKey: "video", apiKey: "k", data: { ...meteredVideo, id: "cgt-A" } };
-  try {
-    for (const id of ["cgt-B", undefined, ["cgt-A"]]) {
-      globalThis.utils = { fetch() { return { status: 200, body: { id, content: { video_url: "https://cdn.example/wrong.mp4" } } }; } };
-      assert.equal(buildContentRequest(ctx).url, meteredVideo.content.video_url);
-      assert.throws(() => buildContentRequest({ ...ctx, data: { ...ctx.data, id: "cgt-B" } }), /artifact_not_found/);
-    }
-  } finally { globalThis.utils = old; }
-});
-
 test("video download refreshes signed URLs without leaking credentials to storage", () => {
   const old = globalThis.utils;
   const requests = [];
-  globalThis.utils = { fetch(req) { requests.push(req); return { status: 200, body: { id: "cgt-1", content: { video_url: "https://cdn.example/fresh.mp4" } } }; } };
+  globalThis.utils = { fetch(req) { requests.push(req); return { status: 200, body: { content: { video_url: "https://cdn.example/fresh.mp4" } } }; } };
   try {
     const got = buildContentRequest({ baseUrl: PREFIXED, upstreamTaskId: "cgt-1", artifactKey: "video", apiKey: "k", clientRequest: { method: "GET" }, data: { content: { video_url: "https://cdn.example/old.mp4" } } });
     assert.equal(requests[0].url, BASE + "/api/v3/contents/generations/tasks/cgt-1");

@@ -112,15 +112,8 @@ OpenAI fields: `prompt`, `seconds` (or `duration`; `-1` lets the model choose), 
 | `doubao-seedance-2-0-fast-260128`, `doubao-seedance-2-0-mini-260615` | 480p, 720p | 4 to 15, or -1 |
 
 - The resolution is always sent (720p when the request names none) so the reservation matches what Ark renders. A request without a duration sends 5 seconds, or -1 when it carries an input video (Ark may treat it as a video edit, which only accepts -1); -1 reserves the longest duration. Reference video requests reserve additional input seconds and settle on actual usage.
-- For a width and height in `size`, the plugin matches both dimensions of an Ark preset in either orientation. Other sizes use the long edge. Set the aspect ratio with `ratio`. Seedance 2.0 estimates 480p at 864×496 for 16:9 and 496×864 for 9:16.
-- For generic submissions with `vendorBody`, the native body and its defaults determine duration and aspect ratio. Outer `seconds` and `ratio` fields cannot change the reservation or receipt limit.
-- A terminal response (success, failure, cancellation or expiry) must include the queried upstream task ID in `id`. Signed URL refreshes also check the ID and keep the stored link if the check fails.
-- A successful receipt needs an HTTP(S) video URL. The plugin checks [Ark's top-level resolution](https://console.volcengine.com/ark/region%3Acn-beijing/docs/get-video-generation-task-api) against the submitted tier. An invalid or conflicting tier triggers another poll. For older jobs without submission state, a top-level tier from a queued or running response with the same upstream ID can constrain validation without changing the price tier. Only jobs missing all these fields fall back to `content.resolution`.
-- When no tier is known, usage must fit every supported tier for that model. The original pricing snapshot keeps its tier and reference condition. A high-resolution job that never reports a verifiable tier may eventually fail validation and be refunded. Let pending jobs finish before upgrading when possible.
-- Ark reports the same quantity in `usage.completion_tokens` and `usage.total_tokens`. A single valid positive integer within the limit is sufficient. Two different valid counts trigger another poll. When no tier is known, any two different positive integers trigger a retry. Validation allows the reserved seconds plus one second for rounding, at the largest pixel count in the tier and 24 fps. Older jobs without a saved duration use the reported output duration plus the model's maximum input duration. A missing or invalid output duration falls back to the maximum output duration. The allowance never increases the charge.
-- Native and OpenAI video queries report usage only on success. They cannot see historical debits. When a larger counter may include reference video and the receipt cannot establish which counter was billed, ordinary queries omit `usage`. Reading a task never changes the charge. OpenAI video responses omit resolution when Ark omits the top-level field.
-- When the receipt fails validation, the gateway polls the same task again and withholds the video. Persistent errors lead to failure and refund at the gateway's polling failure limit or task timeout.
-- Downloads go through `GET /v1/videos/{id}/content`. Ark's links are signed and expire after 24 hours.
+- Seedance 2.6 and Flash recognize Ark preset sizes. Use `ratio` for the aspect ratio. The gateway polls again if the video link or valid usage is missing, or if the tier or task ID differs from the submission. The gateway handles refunds after repeated failures under its polling policy.
+- Downloads go through `GET /v1/videos/{id}/content`; Ark's links are signed and expire after 24 hours.
 
 ## Billing
 
@@ -180,9 +173,7 @@ When one gateway (outer) forwards to another one (middle) that holds the Ark cha
 - Middle gateway: the Task Plugin channel from Channel setup, with its own task prices.
 - Outer gateway: a **New API** channel (type 60) with the middle gateway's address as Base URL, one of its tokens as key, and this plugin picked under upstream task plugins. Add the image and video models to the channel.
 
-The outer plugin sends requests to the middle gateway's Ark routes under `/byaiden_ark/...` with the gateway token. Video downloads use its `/v1/tasks/{id}/artifacts/video/content` endpoint with the token. Image links come from Ark. Text and embedding requests use the ordinary New API channel.
-
-Upgrade the plugin on each gateway and preserve query parameters. The outer gateway polls `/byaiden_ark/api/v3/contents/generations/tasks/{id}?ark_usage=receipt`. The plugin adds this parameter only between gateways. When a successful receipt contains two different positive integer counts, this mode preserves both for the outer gateway to validate against its own submission. These raw counters do not establish the amount charged. Each gateway applies its own pricing.
+The outer plugin sends image and video tasks to the middle gateway's Ark routes under `/byaiden_ark/...` with the token (no Ark key) and polls `/byaiden_ark/api/v3/contents/generations/tasks/{id}` there. The middle gateway's replies keep Ark's `usage` and image sizes, so the outer gateway reserves and settles on the same facts: price it with the expressions above at your own margin. Video downloads use the middle gateway's `/v1/tasks/{id}/artifacts/video/content` with the token; image links are Ark's own. Text and embeddings go through the New API channel as ordinary requests.
 
 ## Limits
 
