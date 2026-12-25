@@ -1,7 +1,7 @@
 ---
 changelogVersion: 1
 plugin: "byaiden_ark"
-version: "1.2.1"
+version: "1.2.1-local.1"
 locale: "en"
 translations:
   zh-CN: CHANGELOG.zh-CN.md
@@ -9,7 +9,7 @@ translations:
 
 # Changelog
 
-## [1.2.1]
+## [1.2.1-local.1]
 
 ### Added
 

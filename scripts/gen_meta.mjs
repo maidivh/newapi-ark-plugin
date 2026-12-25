@@ -14,7 +14,7 @@ const manifest = {
   apiVersion: 1,
   key: p.PLUGIN_KEY,
   name: { en: "Volcengine Ark", zh: "火山方舟" },
-  version: "1.2.1",
+  version: "1.2.1-local.1",
   // Kept from the current manifest (the GitHub login of the publisher).
   author: p.meta.author,
   description: {

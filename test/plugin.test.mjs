@@ -78,7 +78,7 @@ test("manifest identity", () => {
   assert.equal(meta.author.url, "https://github.com/" + meta.author.name);
   assert.equal(meta.baseUrl, BASE);
   assert.equal(meta.icon, "Volcengine.Color");
-  assert.match(meta.version, /^\d+\.\d+\.\d+$/);
+  assert.match(meta.version, /^\d+\.\d+\.\d+(?:-local\.\d+)?$/);
 });
 
 test("model constants match the manifest without placeholder models", () => {
