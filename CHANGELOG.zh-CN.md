@@ -1,13 +1,13 @@
 ---
 changelogVersion: 1
 plugin: "byaiden_ark"
-version: "1.2.1-local.7"
+version: "1.2.1-local.8"
 locale: "zh-CN"
 ---
 
 # Changelog
 
-## [1.2.1-local.7]
+## [1.2.1-local.8]
 
 ### Added
 

@@ -821,7 +821,7 @@
         }
       ],
       "expected": {
-        "tokens": 972000,
+        "tokens": 972076,
         "resolution": "4k",
         "video_input": "none"
       }
@@ -862,7 +862,7 @@
         }
       ],
       "expected": {
-        "tokens": 2916000,
+        "tokens": 2934670,
         "resolution": "1080p",
         "video_input": "video"
       }

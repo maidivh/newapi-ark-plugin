@@ -399,9 +399,9 @@ test("Seedance 2.6 and Flash expose only their supported tiers on both video rou
 test("2.6 reservations match the submitted duration, aspect ratio and input video", () => {
   const body = { model: seedance26, resolution: "720p", content: [clip] };
   const nativeReq = native.createTask({ body: { kind: "json", value: body } });
-  const ctx = driver({ ...nativeReq.requestBody, seconds: "4", ratio: "4:3" });
+  const ctx = driver({ ...nativeReq.requestBody, seconds: "4", ratio: "16:9" });
   assert.equal(buildSubmitRequest(ctx).body.duration, -1);
-  assert.deepEqual(extractUsage(ctx), { tokens: 1296000, resolution: "720p", video_input: "video" });
+  assert.deepEqual(extractUsage(ctx), { tokens: 1304168, resolution: "720p", video_input: "video" });
   for (const [model, size, ratio, tier, pixels] of [
     [seedance26, "2880x2880", "1:1", "4k", 2880 * 2880],
     [flash26, "1248x1664", "3:4", "1080p", 1248 * 1664],
@@ -411,6 +411,20 @@ test("2.6 reservations match the submitted duration, aspect ratio and input vide
     const mapped = driver(req.requestBody, { upstreamModel: "ep-video" });
     assert.equal(buildSubmitRequest(mapped).body.resolution, tier);
     assert.deepEqual(extractUsage(mapped), { tokens: 35 * pixels * 24 / 1024, resolution: tier, video_input: "video" });
+  }
+});
+
+test("2.6 reserves the largest preset only when Ark chooses the aspect ratio", () => {
+  for (const [model, resolution, automatic, wide] of [
+    [seedance26, "720p", 652084, 648000],
+    [flash26, "480p", 301320, 288225],
+  ]) {
+    const body = { model, resolution, prompt: "sea", seconds: 30 };
+    for (const ratio of [undefined, "adaptive", "16:9"]) {
+      const ctx = driver(videoDecode({ ...body, ratio }).requestBody);
+      assert.equal(buildSubmitRequest(ctx).body.ratio, ratio);
+      assert.equal(extractUsage(ctx).tokens, ratio === "16:9" ? wide : automatic);
+    }
   }
 });
 

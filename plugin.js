@@ -35,7 +35,7 @@ export const meta = {
   "apiVersion": 1,
   "key": "byaiden_ark",
   "name": { "en": "Volcengine Ark", "zh": "火山方舟" },
-  "version": "1.2.1-local.7",
+  "version": "1.2.1-local.8",
   "author": { "name": "ByAiden", "url": "https://github.com/ByAiden" },
   "description": {
     "en": "Volcengine Ark text, embedding, Seedream image and Seedance video models on one channel",
@@ -1200,6 +1200,11 @@ function seedance26Reservation(ctx, profile) {
   return { resolution: body.resolution, ratio: body.ratio, maxSeconds, video };
 }
 
+function seedance26MaxTokens(resolution, seconds) {
+  const pixels = Math.max(...SEEDANCE_26_SIZES[resolution].map(([w, h]) => w * h));
+  return Math.ceil(seconds * pixels * 24 / 1024);
+}
+
 export function extractUsage(ctx) {
   if (imageTask(ctx)) {
     const facts = convertImage(ctx).facts;
@@ -1213,13 +1218,17 @@ export function extractUsage(ctx) {
   const profile = videoProfile(ctx);
   if (profile.seedance26) {
     const { resolution, ratio, maxSeconds, video } = seedance26Reservation(ctx, profile);
+    const videoInput = video ? "video" : "none";
+    if (ratio === undefined || ratio === "adaptive") {
+      return { tokens: seedance26MaxTokens(resolution, maxSeconds), resolution, video_input: videoInput };
+    }
     let index = 0;
     if (ratio === "4:3" || ratio === "3:4") index = 1;
     else if (ratio === "1:1") index = 2;
     else if (ratio === "21:9") index = 3;
     const [width, height] = SEEDANCE_26_SIZES[resolution][index];
     const tokens = maxSeconds * width * height * 24 / 1024;
-    return { tokens, resolution, video_input: video ? "video" : "none" };
+    return { tokens, resolution, video_input: videoInput };
   }
   // A missing duration or -1 (the model picks) reserves the longest duration.
   const stated = req.seconds !== undefined ? req.seconds : req.duration !== undefined ? req.duration : metadata.duration;
@@ -1253,10 +1262,9 @@ function seedance26Usage(task, body, profile) {
   const raw = body.resolution === undefined ? state.resolution : body.resolution;
   const resolution = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (!profile.resolutions.includes(resolution) || (state.resolution && state.resolution !== resolution)) return null;
-  const pixels = Math.max(...SEEDANCE_26_SIZES[resolution].map(([w, h]) => w * h));
   // One second of frame rounding is allowed only for validation.
   const seconds = state.maxSeconds || profile.maxDuration * 2;
-  const limit = Math.ceil((seconds + 1) * pixels * 24 / 1024);
+  const limit = seedance26MaxTokens(resolution, seconds + 1);
   const counts = [body.usage.completion_tokens, body.usage.total_tokens].filter((n) => Number.isInteger(n) && n > 0 && n <= limit);
   if (!counts.length || (counts.length === 2 && counts[0] !== counts[1])) return null;
   return { tokens: counts[0], resolution };
