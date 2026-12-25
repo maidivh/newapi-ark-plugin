@@ -35,7 +35,7 @@ export const meta = {
   "apiVersion": 1,
   "key": "byaiden_ark",
   "name": { "en": "Volcengine Ark", "zh": "火山方舟" },
-  "version": "1.2.1-local.2",
+  "version": "1.2.1-local.3",
   "author": { "name": "ByAiden", "url": "https://github.com/ByAiden" },
   "description": {
     "en": "Volcengine Ark text, embedding, Seedream image and Seedance video models on one channel",
@@ -1234,7 +1234,23 @@ export function parseSubmitResponse(ctx, resp) {
   }
   if (isObject(body) && isObject(body.error)) fail((trimmed(body.error.code) || "upstream_error") + ": " + trimmed(body.error.message));
   if (!isObject(body) || !trimmed(body.id)) fail("task_id is empty");
-  return { taskId: trimmed(body.id), taskData: body };
+  // Query hooks don't receive the submitted request. Keep only its billing bounds.
+  const { resolution, maxSeconds } = videoReservation(ctx);
+  return { taskId: trimmed(body.id), taskData: body, state: { resolution, maxSeconds } };
+}
+
+function videoReservation(ctx) {
+  const req = ctx.requestBody || {};
+  const metadata = req.vendorBody || req.metadata || {};
+  const profile = videoProfile(ctx);
+  const duration = videoDuration(req.seconds, metadata, profile);
+  const video = hasVideo(metadata.content);
+  // Ark meters the total reference clip length, unavailable at submission.
+  // Reserve the input ceiling once and replace the estimate with Ark's usage.
+  const maxSeconds = (duration === -1 ? profile.maxDuration : duration) + (video ? profile.maxDuration : 0);
+  const resolution = videoResolution(ctx);
+  const ratio = metadata.ratio === undefined ? req.ratio : metadata.ratio;
+  return { maxSeconds, resolution, ratio, profile, video };
 }
 
 export function extractUsage(ctx) {
@@ -1245,17 +1261,8 @@ export function extractUsage(ctx) {
   }
   if (viaRelay(ctx)) fail(RELAY_VIDEO_ERROR);
   if (ctx.usagePurpose === "billing_ratios") return null;
-  const req = ctx.requestBody || {};
-  const metadata = req.vendorBody || req.metadata || {};
-  const profile = videoProfile(ctx);
-  const duration = videoDuration(req.seconds, metadata, profile);
-  const video = hasVideo(metadata.content);
-  // Ark meters the total reference clip length, unavailable at submission.
-  // Reserve the input ceiling once and replace the estimate with Ark's usage.
-  const seconds = (duration === -1 ? profile.maxDuration : duration) + (video ? profile.maxDuration : 0);
-  const resolution = videoResolution(ctx);
-  const ratio = metadata.ratio === undefined ? req.ratio : metadata.ratio;
-  return { tokens: estimateTokens(seconds, resolution, ratio, profile), resolution: resolution, video_input: video ? "video" : "none" };
+  const { maxSeconds, resolution, ratio, profile, video } = videoReservation(ctx);
+  return { tokens: estimateTokens(maxSeconds, resolution, ratio, profile), resolution, video_input: video ? "video" : "none" };
 }
 
 export function extractUsageOnSubmit(ctx, body) {
@@ -1268,15 +1275,41 @@ export function buildQueryRequest(ctx) {
   return { url: mediaRoot(ctx) + "/api/v3/contents/generations/tasks/" + encodeURIComponent(ctx.taskId), method: "GET", headers: { Accept: "application/json", Authorization: bearer(ctx) } };
 }
 
-// For Ark video, total_tokens is equivalent to completion_tokens. Never
-// coerce booleans, arrays or strings into billable quantities.
-function videoBillingTokens(usage) {
-  if (!isObject(usage)) return 0;
-  const limit = estimateTokens(60, "4k") * 2;
-  for (const tokens of [usage.completion_tokens, usage.total_tokens]) {
-    if (Number.isInteger(tokens) && tokens > 0 && tokens <= limit) return tokens;
+// Ark reports resolution at the top level. A nested field is only a fallback
+// for older tasks without a saved submission tier.
+function receiptResolution(body, state) {
+  let raw = body.resolution;
+  if (raw === undefined && state) raw = state.resolution;
+  if (raw === undefined && isObject(body.content)) raw = body.content.resolution;
+  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+function videoReceipt(task, body) {
+  if (!isObject(body.content) || !isObject(body.usage)) return null;
+  const url = body.content.video_url;
+  if (typeof url !== "string") return null;
+  const link = /^https?:\/\/(?:[a-z0-9][a-z0-9.-]*|\[[a-f0-9:]+\])(?::(\d{1,5}))?(?:[/?#][^\s\\]*)?$/i.exec(url);
+  if (!link || (link[1] && (Number(link[1]) < 1 || Number(link[1]) > 65535))) return null;
+
+  const profile = videoProfile(task);
+  const state = task && task.state;
+  const resolution = receiptResolution(body, state);
+  if (!profile.resolutions.includes(resolution)) return null;
+  if (state && state.resolution && state.resolution !== resolution) return null;
+
+  // Older tasks lack state. Bound both input and output by the model maximum.
+  // Allow any supported aspect ratio and one second for frame rounding.
+  let seconds = profile.maxDuration * 2;
+  if (state && Number.isInteger(state.maxSeconds) && state.maxSeconds > 0) seconds = Math.min(seconds, state.maxSeconds);
+  let limit = 0;
+  for (const ratio of ["16:9", "4:3", "1:1", "21:9"]) {
+    limit = Math.max(limit, Math.ceil(estimateTokens(seconds + 1, resolution, ratio, profile)));
   }
-  return 0;
+  // For Ark video total_tokens is equivalent to completion_tokens.
+  for (const tokens of [body.usage.completion_tokens, body.usage.total_tokens]) {
+    if (Number.isInteger(tokens) && tokens > 0 && tokens <= limit) return { tokens, resolution, url };
+  }
+  return null;
 }
 
 export function parseTaskResult(ctx, body) {
@@ -1284,12 +1317,10 @@ export function parseTaskResult(ctx, body) {
   if (body.status === "queued") return { status: "QUEUED", progress: "10%" };
   if (body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
   if (body.status === "succeeded") {
-    const tokens = videoBillingTokens(body.usage);
-    // A terminal success without usage would settle the full reservation.
+    const receipt = videoReceipt(ctx, body);
     // A parse error retries the same task under the host's polling policy.
-    if (!tokens) fail("Seedance succeeded without valid token usage");
-    const url = isObject(body.content) && body.content.video_url ? body.content.video_url : "";
-    return { status: "SUCCESS", progress: "100%", url: url, completionTokens: tokens, totalTokens: tokens };
+    if (!receipt) fail("Invalid Seedance video URL, resolution or token usage");
+    return { status: "SUCCESS", progress: "100%", url: receipt.url, completionTokens: receipt.tokens, totalTokens: receipt.tokens };
   }
   if (body.status === "failed" || body.status === "expired" || body.status === "cancelled") {
     const reason = isObject(body.error) && body.error.message ? body.error.message : body.status;
@@ -1366,13 +1397,8 @@ export function extractUsageOnComplete(task, taskResult, body) {
     return imageUsage(body, imageProfile(task));
   }
   if (!isObject(body) || body.status !== "succeeded") return null;
-  const tokens = videoBillingTokens(body.usage);
-  if (!tokens) return null;
-  const facts = { tokens: tokens };
-  const content = body.content || {};
-  const resolution = trimmed(content.resolution || body.resolution).toLowerCase();
-  if (videoProfile(task).resolutions.indexOf(resolution) >= 0) facts.resolution = resolution;
-  return Object.keys(facts).length ? facts : null;
+  const receipt = videoReceipt(task, body);
+  return receipt ? { tokens: receipt.tokens, resolution: receipt.resolution } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1503,7 +1529,8 @@ export const protocols = {
         created_at: task.created_at,
       };
       if (task.status === "SUCCESS") output.completed_at = task.updated_at;
-      if (isObject(data.content) && data.content.resolution) output.resolution = data.content.resolution;
+      const resolution = receiptResolution(data, task.state);
+      if (SEEDANCE_RESOLUTIONS.includes(resolution)) output.resolution = resolution;
       if (isObject(data.usage)) output.usage = data.usage;
       if (task.status === "FAILURE") output.error = { message: (isObject(data.error) && data.error.message) || task.fail_reason || "task failed", code: (isObject(data.error) && data.error.code) || "task_failed" };
       return output;

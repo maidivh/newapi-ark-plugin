@@ -72,7 +72,7 @@ const standard26 = { model: "doubao-seedance-2-6-261215", prompt: "a boat", reso
 const flash26 = { model: "doubao-seedance-2-6-flash-261215", metadata: { resolution: "1080p", content: [{ type: "video_url", video_url: { url: "https://x/ref.mp4" }, role: "reference_video" }] } };
 add("Seedance 2.6 4K reservation", "extractUsage", [drv(standard26)]);
 add("Seedance 2.6 Flash automatic duration with video", "extractUsage", [drv(flash26)]);
-add("Seedance 2.6 Flash metered usage", "extractUsageOnComplete", [{ model: flash26.model }, { status: "SUCCESS" }, { status: "succeeded", resolution: "1080p", usage: { completion_tokens: 437400 } }]);
+add("Seedance 2.6 Flash metered usage", "extractUsageOnComplete", [{ model: flash26.model }, { status: "SUCCESS" }, { status: "succeeded", resolution: "1080p", content: { video_url: "https://cdn.example/v.mp4" }, usage: { completion_tokens: 437400 } }]);
 addError("Seedance 2.6 rejects 480p", "extractUsage", [drv({ ...standard26, resolution: "480p" })]);
 addError("Seedance 2.6 Flash rejects 4K", "extractUsage", [drv({ model: flash26.model, resolution: "4k" })]);
 const vid = { model: "doubao-seedance-2-0-mini-260615", prompt: "a boat", seconds: "4", images: ["https://x/a.png"], metadata: { resolution: "480p" } };
@@ -93,6 +93,16 @@ add("seedance recovers with total tokens", "parseTaskResult", [q, { ...done, usa
 add("seedance falls back to metered total", "extractUsageOnComplete", [q, { status: "SUCCESS" }, { ...done, usage: { completion_tokens: [1], total_tokens: 40500 } }]);
 add("seedance 2.0 portrait 480p", "extractUsage", [drv({ ...vid, ratio: "9:16", seconds: "5" })]);
 add("seedance same area is not a preset", "extractUsage", [drv({ model: standard26.model, prompt: "sea", size: "1920x480", seconds: "5" })]);
+const queried26 = { model: standard26.model, taskId: "cgt-2", state: { resolution: "720p", maxSeconds: 5 } };
+const receipt26 = { status: "succeeded", resolution: "720p", content: { video_url: "https://cdn.example/v.mp4", resolution: "1080p" }, usage: { completion_tokens: 108900 } };
+add("seedance stores bounds for automatic video input", "parseSubmitResponse", [drv(flash26), { body: { id: "cgt-2" } }]);
+add("seedance top-level resolution takes precedence", "extractUsageOnComplete", [queried26, { status: "SUCCESS" }, receipt26]);
+addError("seedance retries missing video", "parseTaskResult", [queried26, { ...receipt26, content: {} }]);
+addError("seedance retries invalid resolution type", "parseTaskResult", [queried26, { ...receipt26, resolution: ["720p"] }]);
+addError("seedance retries mismatched submitted tier", "parseTaskResult", [queried26, { ...receipt26, resolution: "1080p" }]);
+addError("seedance rejects usage beyond the submitted duration", "parseTaskResult", [queried26, { ...receipt26, usage: { completion_tokens: 200000 } }]);
+addError("seedance rejects impossible legacy 720p usage", "parseTaskResult", [{ model: standard26.model }, { ...receipt26, usage: { total_tokens: 20000000 } }]);
+add("seedance recovered receipt", "parseTaskResult", [queried26, receipt26]);
 add("seedance artifacts", "listArtifacts", [{ status: "SUCCESS", model: vid.model, upstreamModel: vid.model, data: done }]);
 add("seedance download", "buildContentRequest", [{ artifactKey: "video", baseUrl: BASE, apiKey: "k", model: vid.model, data: done, clientRequest: { method: "GET" }, upstream: { kind: "vendor" } }]);
 

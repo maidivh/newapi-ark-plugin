@@ -422,7 +422,7 @@ test("Seedance output and input reservations use the sent duration and settle on
         assert.equal(sent.resolution, resolution);
         const reserved = extractUsage(ctx);
         assert.deepEqual(reserved, { resolution, video_input: video ? "video" : "none", tokens: perSecond * (video ? 60 : 5) });
-        const receipt = { status: "succeeded", resolution, usage: { completion_tokens: 194400, total_tokens: 200000 } };
+        const receipt = { status: "succeeded", resolution, content: { video_url: "https://cdn.example/v.mp4" }, usage: { completion_tokens: 194400, total_tokens: 200000 } };
         assert.deepEqual(extractUsageOnComplete(ctx, {}, receipt), { tokens: 194400, resolution });
         assert.equal(extractUsageOnComplete(ctx, {}, { ...receipt, status: "failed" }), null);
       }
@@ -484,7 +484,7 @@ test("Seedance 2.0 wide 480p reservations and pricing examples follow the model'
 test("Seedance retries an unmetered success without publishing a result or repricing the reservation", () => {
   for (const model of VIDEOS) {
     const q = { model, upstreamModel: model };
-    const reply = { status: "succeeded", resolution: "480p", content: { video_url: "https://cdn.example/video.mp4" } };
+    const reply = { status: "succeeded", resolution: "720p", content: { video_url: "https://cdn.example/video.mp4" } };
     for (const value of [undefined, null, 0, -1, 0.5, true, false, [1], {}, "123", 1e12, Infinity, NaN]) {
       const invalid = { ...reply, usage: { completion_tokens: value, total_tokens: value } };
       assert.throws(() => parseTaskResult(q, invalid), /usage/);
@@ -508,10 +508,101 @@ test("Seedance retries an unmetered success without publishing a result or repri
   }
 });
 
+const meteredVideo = {
+  status: "succeeded", resolution: "720p",
+  content: { video_url: "https://cdn.example/v.mp4?signature=abc%2Bdef" },
+  usage: { completion_tokens: 108900 },
+};
+
+test("only a deliverable video can complete and settle a Seedance task", () => {
+  for (const model of VIDEOS) {
+    for (const kind of ["vendor", "new_api"]) {
+      const q = { model, upstream: { kind } };
+      for (const url of [undefined, null, "", "  ", true, ["https://cdn.example/v"], "data:,x", "https://", "https:///v", "https://:443/v", "https://bad host/v", "https://cdn.example:99999/v"]) {
+        const reply = { ...meteredVideo, content: { video_url: url, last_frame_url: "https://cdn.example/p.jpg" } };
+        assert.throws(() => parseTaskResult(q, reply), /video/i);
+        assert.equal(extractUsageOnComplete(q, {}, reply), null);
+      }
+      const parsed = parseTaskResult(q, meteredVideo);
+      assert.equal(parsed.url, meteredVideo.content.video_url);
+      assert.equal(extractUsageOnComplete(q, parsed, meteredVideo).tokens, 108900);
+    }
+  }
+});
+
+test("Ark's top-level resolution wins and legacy resolution values must be strings", () => {
+  const q = { model: SEEDANCE_26 };
+  for (const resolution of ["1080p", ["1080p"], { tier: "1080p" }]) {
+    const reply = { ...meteredVideo, content: { ...meteredVideo.content, resolution } };
+    const parsed = parseTaskResult(q, reply);
+    assert.deepEqual(extractUsageOnComplete(q, parsed, reply), { resolution: "720p", tokens: 108900 });
+    assert.equal(protocols.openai_video.render({}, { status: "SUCCESS", data: reply }).resolution, "720p");
+  }
+  for (const resolution of [null, 720, ["720p"], "480p", "8k"]) {
+    const reply = { ...meteredVideo, resolution };
+    assert.throws(() => parseTaskResult(q, reply), /resolution/);
+    assert.equal(extractUsageOnComplete(q, {}, reply), null);
+  }
+  const legacy = { ...meteredVideo, resolution: undefined, content: { ...meteredVideo.content, resolution: "4K" } };
+  assert.equal(extractUsageOnComplete(q, {}, legacy).resolution, "4k");
+  assert.throws(() => parseTaskResult(q, { ...legacy, content: { ...legacy.content, resolution: ["720p"] } }), /resolution/);
+});
+
+test("Seedance limits billed tokens to the submitted duration and resolution across poll rounds", () => {
+  for (const model of VIDEOS) {
+    const plain = videoDecode({ model, prompt: "waves", duration: 5, resolution: "720p" });
+    const { state } = parseSubmitResponse(driver(plain.requestBody), { body: { id: "ark-id" } });
+    const q = { model, upstreamModel: "ep-123", state };
+    assert.equal(parseTaskResult(q, { status: "running" }).state, undefined);
+    assert.throws(() => parseTaskResult(q, { ...meteredVideo, resolution: "1080p" }), /resolution/);
+    const missingTier = { ...meteredVideo, resolution: undefined };
+    assert.deepEqual(extractUsageOnComplete(q, {}, missingTier), { resolution: "720p", tokens: 108900 });
+    for (const n of [300000, 20000000]) {
+      const bad = { ...meteredVideo, usage: { completion_tokens: n, total_tokens: n } };
+      assert.throws(() => parseTaskResult(q, bad), /usage/);
+      assert.equal(extractUsageOnComplete(q, {}, bad), null);
+      const fallback = { ...bad, usage: { completion_tokens: n, total_tokens: 108900 } };
+      assert.equal(parseTaskResult(q, fallback).completionTokens, 108900);
+      assert.equal(extractUsageOnComplete(q, {}, fallback).tokens, 108900);
+    }
+    const nativeBody = { model, content: [referenceVideo], resolution: "720p" };
+    const ark = native.createTask({ body: { kind: "json", value: nativeBody } });
+    const ref = parseSubmitResponse(driver(ark.requestBody), { body: { id: "ark-ref" } });
+    const peak = VIDEO_MODELS[model].maxDuration * 2 * 1112 * 834 * 24 / 1024;
+    const reply = { ...meteredVideo, usage: { completion_tokens: Math.ceil(peak) } };
+    assert.equal(parseTaskResult({ model, state: ref.state }, reply).status, "SUCCESS");
+    assert.equal(parseTaskResult({ model }, reply).status, "SUCCESS");
+    assert.throws(() => parseTaskResult({ model }, { ...reply, usage: { total_tokens: 20000000 } }), /usage/);
+  }
+});
+
+test("Seedance accepts peak usage at every tier and rejects a receipt above the guarded limit", () => {
+  const areas = { "480p": 992 * 432, "720p": 1112 * 834, "1080p": 2206 * 946, "4k": 3326 * 2494 };
+  for (const model of VIDEOS) {
+    for (const resolution of VIDEO_MODELS[model].resolutions) {
+      const duration = VIDEO_MODELS[model].maxDuration;
+      for (const ref of [false, true]) {
+        const body = { model, resolution, duration, prompt: "waves", metadata: { content: ref ? [referenceVideo] : [] } };
+        const { state } = parseSubmitResponse(driver(videoDecode(body).requestBody), { body: { id: "ark-id" } });
+        const q = { model, state };
+        const seconds = duration * (ref ? 2 : 1);
+        const limit = Math.ceil((seconds + 1) * areas[resolution] * 24 / 1024);
+        const peak = Math.ceil(seconds * areas[resolution] * 24 / 1024);
+        const good = { ...meteredVideo, resolution, usage: { completion_tokens: peak } };
+        const bad = { ...good, usage: { total_tokens: limit + 1 } };
+        assert.equal(parseTaskResult(q, good).totalTokens, peak);
+        assert.deepEqual(extractUsageOnComplete(q, {}, good), { resolution, tokens: peak });
+        assert.throws(() => parseTaskResult(q, bad), /usage/);
+        assert.equal(extractUsageOnComplete(q, {}, bad), null);
+      }
+    }
+  }
+});
+
 test("video task lifecycle", () => {
   const q = deepFreeze({ taskId: "cgt-1", baseUrl: PREFIXED, apiKey: "test-key", model: VID, upstreamModel: VID, upstream: { kind: "vendor" } });
   assert.deepEqual(buildQueryRequest(q), { url: BASE + "/api/v3/contents/generations/tasks/cgt-1", method: "GET", headers: { Accept: "application/json", Authorization: "Bearer test-key" } });
-  assert.deepEqual(parseSubmitResponse(driver({ model: VID }), { statusCode: 200, headers: {}, body: { id: "cgt-1" } }), { taskId: "cgt-1", taskData: { id: "cgt-1" } });
+  assert.deepEqual(parseSubmitResponse(driver({ model: VID }), { statusCode: 200, headers: {}, body: { id: "cgt-1" } }), { taskId: "cgt-1", taskData: { id: "cgt-1" }, state: { resolution: "720p", maxSeconds: 5 } });
   assert.equal(parseTaskResult(q, { status: "running" }).status, "IN_PROGRESS");
   assert.equal(parseTaskResult(q, { status: "queued" }).status, "QUEUED");
   assert.equal(parseTaskResult(q, { status: "weird" }).status, "UNKNOWN");

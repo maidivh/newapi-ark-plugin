@@ -113,7 +113,9 @@ OpenAI fields: `prompt`, `seconds` (or `duration`; `-1` lets the model choose), 
 
 - The resolution is always sent (720p when the request names none) so the reservation matches what Ark renders. A request without a duration sends 5 seconds, or -1 when it carries an input video (Ark may treat it as a video edit, which only accepts -1); -1 reserves the longest duration. Reference video requests reserve additional input seconds and settle on actual usage.
 - For a width and height in `size`, the plugin matches both dimensions of an Ark preset in either orientation. Other sizes use the long edge. Set the aspect ratio with `ratio`. Seedance 2.0 estimates 480p at 864×496 for 16:9 and 496×864 for 9:16.
-- Settlement uses `usage.completion_tokens` first, then Ark's equivalent `usage.total_tokens`. If neither supplies a valid positive integer, the gateway polls the same task again and withholds the video. Persistent errors lead to failure and refund at the gateway's polling failure limit or task timeout.
+- A successful receipt must include an HTTP(S) video link. The plugin checks [Ark's top-level resolution](https://console.volcengine.com/ark/region%3Acn-beijing/docs/get-video-generation-task-api) against the submitted tier and retries a mismatch. If the field is absent, it uses the saved tier. Only older tasks missing both fields use `content.resolution`.
+- Settlement checks `usage.completion_tokens` first, then Ark's equivalent `usage.total_tokens`. Only positive integers within the task limit qualify. The plugin calculates the limit using the reserved input and output seconds plus one second for rounding, the largest pixel count in the tier and 24 fps. Older tasks without saved bounds use the model's maximum input and output durations. The allowance affects validation only and never increases a charge.
+- When the receipt fails validation, the gateway polls the same task again and withholds the video. Persistent errors lead to failure and refund at the gateway's polling failure limit or task timeout.
 - Downloads go through `GET /v1/videos/{id}/content`. Ark's links are signed and expire after 24 hours.
 
 ## Billing
