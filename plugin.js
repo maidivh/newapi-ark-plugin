@@ -35,7 +35,7 @@ export const meta = {
   "apiVersion": 1,
   "key": "byaiden_ark",
   "name": { "en": "Volcengine Ark", "zh": "火山方舟" },
-  "version": "1.2.1-local.3",
+  "version": "1.2.1-local.4",
   "author": { "name": "ByAiden", "url": "https://github.com/ByAiden" },
   "description": {
     "en": "Volcengine Ark text, embedding, Seedream image and Seedance video models on one channel",
@@ -1059,11 +1059,14 @@ export const native = {
     const data = isObject(task.data) ? task.data : {};
     return Object.assign({}, data, { id: task.task_id });
   },
-  // Ark's last query reply with the gateway task id.
+  // Keep Ark's envelope but expose only usage accepted for settlement.
   taskStatus: function (ctx, task) {
     const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "running", SUCCESS: "succeeded", FAILURE: "failed" };
     const data = isObject(task.data) ? task.data : {};
     const output = Object.assign({}, data, { id: task.task_id });
+    const usage = settledVideoUsage(task);
+    if (usage) output.usage = usage;
+    else delete output.usage;
     if (typeof output.status !== "string") output.status = statusMap[task.status] || "queued";
     if (task.status === "FAILURE" && (output.status === "queued" || output.status === "running")) {
       output.status = "failed";
@@ -1233,7 +1236,7 @@ export function parseSubmitResponse(ctx, resp) {
     return { taskId: taskId, taskData: body, immediate: { status: "SUCCESS", progress: "100%", url: url ? trimmed(url.url) : "" } };
   }
   if (isObject(body) && isObject(body.error)) fail((trimmed(body.error.code) || "upstream_error") + ": " + trimmed(body.error.message));
-  if (!isObject(body) || !trimmed(body.id)) fail("task_id is empty");
+  if (!isObject(body) || typeof body.id !== "string" || !body.id.trim()) fail("task_id is empty");
   // Query hooks don't receive the submitted request. Keep only its billing bounds.
   const { resolution, maxSeconds } = videoReservation(ctx);
   return { taskId: trimmed(body.id), taskData: body, state: { resolution, maxSeconds } };
@@ -1284,6 +1287,24 @@ function receiptResolution(body, state) {
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
 }
 
+// Ark's two video counters are equivalent. Two distinct values inside the
+// task bounds are ambiguous, even when one of them looks more realistic.
+function videoCounters(usage) {
+  return [usage.completion_tokens, usage.total_tokens].filter((n) => Number.isInteger(n) && n > 0);
+}
+
+function settledVideoUsage(task) {
+  const usage = task.data && task.data.usage;
+  if (task.status !== "SUCCESS" || !isObject(usage) || task.data.status !== "succeeded") return null;
+  const counters = videoCounters(usage);
+  if (!counters.length) return null;
+  // Public TaskView omits the private duration limit. After videoReceipt
+  // accepts a task, differing positive counters can only mean the larger
+  // exceeded that limit. Never apply this inference to an unsettled task.
+  const tokens = Math.min(...counters);
+  return Object.assign({}, usage, { completion_tokens: tokens, total_tokens: tokens });
+}
+
 function videoReceipt(task, body) {
   if (!isObject(body.content) || !isObject(body.usage)) return null;
   const url = body.content.video_url;
@@ -1305,15 +1326,16 @@ function videoReceipt(task, body) {
   for (const ratio of ["16:9", "4:3", "1:1", "21:9"]) {
     limit = Math.max(limit, Math.ceil(estimateTokens(seconds + 1, resolution, ratio, profile)));
   }
-  // For Ark video total_tokens is equivalent to completion_tokens.
-  for (const tokens of [body.usage.completion_tokens, body.usage.total_tokens]) {
-    if (Number.isInteger(tokens) && tokens > 0 && tokens <= limit) return { tokens, resolution, url };
-  }
-  return null;
+  const counters = videoCounters(body.usage).filter((n) => n <= limit);
+  if (!counters.length || (counters.length === 2 && counters[0] !== counters[1])) return null;
+  return { tokens: counters[0], resolution, url };
 }
 
 export function parseTaskResult(ctx, body) {
   if (!isObject(body)) return { status: "UNKNOWN", reason: "unreadable task reply" };
+  // Progress updates may omit the ID. Never finalize an unbound task.
+  const terminal = ["succeeded", "failed", "expired", "cancelled"].includes(body.status);
+  if (ctx.taskId && (terminal || body.id !== undefined) && body.id !== ctx.taskId) fail("Invalid Seedance task id");
   if (body.status === "queued") return { status: "QUEUED", progress: "10%" };
   if (body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
   if (body.status === "succeeded") {
@@ -1372,7 +1394,7 @@ export function buildContentRequest(ctx) {
     try {
       const fresh = utils.fetch({ url: mediaRoot(ctx) + "/api/v3/contents/generations/tasks/" + encodeURIComponent(ctx.upstreamTaskId), method: "GET", headers: { Authorization: bearer(ctx) } });
       const reply = typeof fresh.body === "string" ? parseJSON(fresh.body) : fresh.body;
-      if (fresh.status >= 200 && fresh.status < 300 && isObject(reply) && isObject(reply.content)) data = reply;
+      if (fresh.status >= 200 && fresh.status < 300 && isObject(reply) && reply.id === ctx.upstreamTaskId && isObject(reply.content)) data = reply;
     } catch (e) {
       // A failed refresh keeps the stored signed URL.
     }
@@ -1383,6 +1405,7 @@ export function buildContentRequest(ctx) {
     const index = Number(key.slice(6)) - 1;
     url = index >= 0 && index < entries.length ? trimmed(entries[index].url) : "";
   } else {
+    if (ctx.upstreamTaskId && data.id !== undefined && data.id !== ctx.upstreamTaskId) fail("artifact_not_found");
     const content = data.content || {};
     const urls = { video: content.video_url, last_frame: content.last_frame_url };
     url = trimmed(urls[key]);
@@ -1396,7 +1419,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
     if (!body) return null;
     return imageUsage(body, imageProfile(task));
   }
-  if (!isObject(body) || body.status !== "succeeded") return null;
+  if (!isObject(body) || body.status !== "succeeded" || (task.taskId && body.id !== task.taskId)) return null;
   const receipt = videoReceipt(task, body);
   return receipt ? { tokens: receipt.tokens, resolution: receipt.resolution } : null;
 }
@@ -1529,9 +1552,11 @@ export const protocols = {
         created_at: task.created_at,
       };
       if (task.status === "SUCCESS") output.completed_at = task.updated_at;
-      const resolution = receiptResolution(data, task.state);
+      // The public task omits the submitted tier. A nested hint may differ from it.
+      const resolution = typeof data.resolution === "string" ? data.resolution.trim().toLowerCase() : "";
       if (SEEDANCE_RESOLUTIONS.includes(resolution)) output.resolution = resolution;
-      if (isObject(data.usage)) output.usage = data.usage;
+      const usage = settledVideoUsage(task);
+      if (usage) output.usage = usage;
       if (task.status === "FAILURE") output.error = { message: (isObject(data.error) && data.error.message) || task.fail_reason || "task failed", code: (isObject(data.error) && data.error.code) || "task_failed" };
       return output;
     },

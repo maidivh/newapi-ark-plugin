@@ -94,7 +94,7 @@ add("seedance falls back to metered total", "extractUsageOnComplete", [q, { stat
 add("seedance 2.0 portrait 480p", "extractUsage", [drv({ ...vid, ratio: "9:16", seconds: "5" })]);
 add("seedance same area is not a preset", "extractUsage", [drv({ model: standard26.model, prompt: "sea", size: "1920x480", seconds: "5" })]);
 const queried26 = { model: standard26.model, taskId: "cgt-2", state: { resolution: "720p", maxSeconds: 5 } };
-const receipt26 = { status: "succeeded", resolution: "720p", content: { video_url: "https://cdn.example/v.mp4", resolution: "1080p" }, usage: { completion_tokens: 108900 } };
+const receipt26 = { id: queried26.taskId, status: "succeeded", resolution: "720p", content: { video_url: "https://cdn.example/v.mp4", resolution: "1080p" }, usage: { completion_tokens: 108900 } };
 add("seedance stores bounds for automatic video input", "parseSubmitResponse", [drv(flash26), { body: { id: "cgt-2" } }]);
 add("seedance top-level resolution takes precedence", "extractUsageOnComplete", [queried26, { status: "SUCCESS" }, receipt26]);
 addError("seedance retries missing video", "parseTaskResult", [queried26, { ...receipt26, content: {} }]);
@@ -102,6 +102,13 @@ addError("seedance retries invalid resolution type", "parseTaskResult", [queried
 addError("seedance retries mismatched submitted tier", "parseTaskResult", [queried26, { ...receipt26, resolution: "1080p" }]);
 addError("seedance rejects usage beyond the submitted duration", "parseTaskResult", [queried26, { ...receipt26, usage: { completion_tokens: 200000 } }]);
 addError("seedance rejects impossible legacy 720p usage", "parseTaskResult", [{ model: standard26.model }, { ...receipt26, usage: { total_tokens: 20000000 } }]);
+addError("seedance retries another task's success", "parseTaskResult", [queried26, { ...receipt26, id: "cgt-other" }]);
+addError("seedance retries another task's failure", "parseTaskResult", [queried26, { id: "cgt-other", status: "failed" }]);
+addError("seedance cannot refund an unidentified task", "parseTaskResult", [queried26, { status: "cancelled" }]);
+add("seedance refuses another task's usage", "extractUsageOnComplete", [queried26, { status: "SUCCESS" }, done]);
+const conflict = { ...receipt26, usage: { completion_tokens: 1, total_tokens: 108000 } };
+addError("seedance retries conflicting metered counters", "parseTaskResult", [queried26, conflict]);
+add("seedance cannot bill conflicting counters", "extractUsageOnComplete", [queried26, { status: "SUCCESS" }, conflict]);
 add("seedance recovered receipt", "parseTaskResult", [queried26, receipt26]);
 add("seedance artifacts", "listArtifacts", [{ status: "SUCCESS", model: vid.model, upstreamModel: vid.model, data: done }]);
 add("seedance download", "buildContentRequest", [{ artifactKey: "video", baseUrl: BASE, apiKey: "k", model: vid.model, data: done, clientRequest: { method: "GET" }, upstream: { kind: "vendor" } }]);

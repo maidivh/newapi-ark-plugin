@@ -1514,6 +1514,7 @@
           "status": "SUCCESS"
         },
         {
+          "id": "cgt-2",
           "status": "succeeded",
           "resolution": "720p",
           "content": {
@@ -1543,6 +1544,7 @@
           }
         },
         {
+          "id": "cgt-2",
           "status": "succeeded",
           "resolution": "720p",
           "content": {},
@@ -1566,6 +1568,7 @@
           }
         },
         {
+          "id": "cgt-2",
           "status": "succeeded",
           "resolution": [
             "720p"
@@ -1594,6 +1597,7 @@
           }
         },
         {
+          "id": "cgt-2",
           "status": "succeeded",
           "resolution": "1080p",
           "content": {
@@ -1620,6 +1624,7 @@
           }
         },
         {
+          "id": "cgt-2",
           "status": "succeeded",
           "resolution": "720p",
           "content": {
@@ -1641,6 +1646,7 @@
           "model": "doubao-seedance-2-6-261215"
         },
         {
+          "id": "cgt-2",
           "status": "succeeded",
           "resolution": "720p",
           "content": {
@@ -1655,6 +1661,159 @@
       "expectedError": "Invalid Seedance video URL, resolution or token usage"
     },
     {
+      "name": "seedance retries another task's success",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 5
+          }
+        },
+        {
+          "id": "cgt-other",
+          "status": "succeeded",
+          "resolution": "720p",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4",
+            "resolution": "1080p"
+          },
+          "usage": {
+            "completion_tokens": 108900
+          }
+        }
+      ],
+      "expectedError": "Invalid Seedance task id"
+    },
+    {
+      "name": "seedance retries another task's failure",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 5
+          }
+        },
+        {
+          "id": "cgt-other",
+          "status": "failed"
+        }
+      ],
+      "expectedError": "Invalid Seedance task id"
+    },
+    {
+      "name": "seedance cannot refund an unidentified task",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 5
+          }
+        },
+        {
+          "status": "cancelled"
+        }
+      ],
+      "expectedError": "Invalid Seedance task id"
+    },
+    {
+      "name": "seedance refuses another task's usage",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 5
+          }
+        },
+        {
+          "status": "SUCCESS"
+        },
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4",
+            "resolution": "480p"
+          },
+          "usage": {
+            "completion_tokens": 40500,
+            "total_tokens": 40500
+          }
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "seedance retries conflicting metered counters",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 5
+          }
+        },
+        {
+          "id": "cgt-2",
+          "status": "succeeded",
+          "resolution": "720p",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4",
+            "resolution": "1080p"
+          },
+          "usage": {
+            "completion_tokens": 1,
+            "total_tokens": 108000
+          }
+        }
+      ],
+      "expectedError": "Invalid Seedance video URL, resolution or token usage"
+    },
+    {
+      "name": "seedance cannot bill conflicting counters",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 5
+          }
+        },
+        {
+          "status": "SUCCESS"
+        },
+        {
+          "id": "cgt-2",
+          "status": "succeeded",
+          "resolution": "720p",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4",
+            "resolution": "1080p"
+          },
+          "usage": {
+            "completion_tokens": 1,
+            "total_tokens": 108000
+          }
+        }
+      ],
+      "expected": null
+    },
+    {
       "name": "seedance recovered receipt",
       "hook": "parseTaskResult",
       "args": [
@@ -1667,6 +1826,7 @@
           }
         },
         {
+          "id": "cgt-2",
           "status": "succeeded",
           "resolution": "720p",
           "content": {

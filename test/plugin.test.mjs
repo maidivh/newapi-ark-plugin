@@ -422,7 +422,7 @@ test("Seedance output and input reservations use the sent duration and settle on
         assert.equal(sent.resolution, resolution);
         const reserved = extractUsage(ctx);
         assert.deepEqual(reserved, { resolution, video_input: video ? "video" : "none", tokens: perSecond * (video ? 60 : 5) });
-        const receipt = { status: "succeeded", resolution, content: { video_url: "https://cdn.example/v.mp4" }, usage: { completion_tokens: 194400, total_tokens: 200000 } };
+        const receipt = { status: "succeeded", resolution, content: { video_url: "https://cdn.example/v.mp4" }, usage: { completion_tokens: 194400, total_tokens: 194400 } };
         assert.deepEqual(extractUsageOnComplete(ctx, {}, receipt), { tokens: 194400, resolution });
         assert.equal(extractUsageOnComplete(ctx, {}, { ...receipt, status: "failed" }), null);
       }
@@ -496,7 +496,7 @@ test("Seedance retries an unmetered success without publishing a result or repri
       assert.equal(extractUsageOnComplete(q, parsed, recovered).tokens, 194400);
     }
     assert.throws(() => parseTaskResult(q, reply), /usage/);
-    const complete = { ...reply, resolution: "720p", usage: { completion_tokens: 108000, total_tokens: 200000 } };
+    const complete = { ...reply, resolution: "720p", usage: { completion_tokens: 108000, total_tokens: 108000 } };
     const parsed = parseTaskResult(q, complete);
     assert.equal(parsed.completionTokens, 108000);
     assert.deepEqual(extractUsageOnComplete(q, parsed, complete), { tokens: 108000, resolution: "720p" });
@@ -513,6 +513,60 @@ const meteredVideo = {
   content: { video_url: "https://cdn.example/v.mp4?signature=abc%2Bdef" },
   usage: { completion_tokens: 108900 },
 };
+
+test("Seedance only settles or refunds the queried upstream task", () => {
+  assert.throws(() => parseSubmitResponse(driver({ model: SEEDANCE_26 }), { body: { id: ["upstream-A"] } }), /task_id/);
+  for (const kind of ["vendor", "new_api"]) {
+    const q = { model: SEEDANCE_26, taskId: "upstream-A", publicTaskId: "task_public", upstream: { kind } };
+    for (const status of ["succeeded", "failed", "expired", "cancelled"]) {
+      for (const id of ["upstream-B", q.publicTaskId, undefined, null, "", [q.taskId]]) {
+        const other = { ...meteredVideo, id, status };
+        assert.throws(() => parseTaskResult(q, other), /task id/i);
+        assert.equal(extractUsageOnComplete(q, {}, other), null);
+      }
+      const own = { ...meteredVideo, id: q.taskId, status };
+      assert.equal(parseTaskResult(q, own).status, status === "succeeded" ? "SUCCESS" : "FAILURE");
+    }
+    assert.throws(() => parseTaskResult(q, { id: "upstream-B", status: "queued" }), /task id/i);
+  }
+});
+
+test("conflicting in-range video counters retry in either order and never yield billing facts", () => {
+  for (const model of VIDEOS) {
+    const q = { model, taskId: "cgt-A", state: { resolution: "720p", maxSeconds: 5 } };
+    for (const [completion_tokens, total_tokens] of [[1, 108000], [108000, 1], [108000, 108001]]) {
+      const reply = { ...meteredVideo, id: q.taskId, usage: { completion_tokens, total_tokens } };
+      assert.throws(() => parseTaskResult(q, reply), /usage/);
+      assert.equal(extractUsageOnComplete(q, {}, reply), null);
+    }
+    const retry = { ...meteredVideo, id: q.taskId, usage: { completion_tokens: 108000, total_tokens: 108000 } };
+    assert.equal(parseTaskResult(q, retry).completionTokens, 108000);
+  }
+});
+
+test("both video query routes expose only settled counters without private task state", () => {
+  const q = { model: SEEDANCE_26, taskId: "cgt-A", state: { resolution: "720p", maxSeconds: 5 } };
+  const tool_usage = { web_search: 2 };
+  for (const bad of [undefined, false, true, "108000", -1, 0, 2.5, [], 300000, 20000000]) {
+    for (const [completion_tokens, total_tokens] of [[bad, 108000], [108000, bad]]) {
+      const reply = deepFreeze({ ...meteredVideo, id: q.taskId, usage: { completion_tokens, total_tokens, tool_usage } });
+      const parsed = parseTaskResult(q, reply);
+      assert.equal(extractUsageOnComplete(q, parsed, reply).tokens, 108000);
+      const task = deepFreeze({ task_id: "task_public", status: "SUCCESS", data: { ...reply, id: "task_public" } });
+      for (const render of [native.taskStatus, protocols.openai_video.render]) {
+        const result = render({}, task);
+        assert.equal(result.id, task.task_id);
+        assert.deepEqual(result.usage, { completion_tokens: 108000, total_tokens: 108000, tool_usage });
+        for (const status of ["FAILURE", "IN_PROGRESS"]) {
+          assert.equal(render({}, { ...task, status, data: { ...task.data, status: "failed" } }).usage, undefined);
+        }
+      }
+    }
+  }
+  const reply = { ...meteredVideo, id: q.taskId, resolution: undefined, content: { ...meteredVideo.content, resolution: "1080p" } };
+  assert.equal(extractUsageOnComplete(q, {}, reply).resolution, "720p");
+  assert.equal(protocols.openai_video.render({}, { status: "SUCCESS", data: reply }).resolution, undefined);
+});
 
 test("only a deliverable video can complete and settle a Seedance task", () => {
   for (const model of VIDEOS) {
@@ -606,7 +660,7 @@ test("video task lifecycle", () => {
   assert.equal(parseTaskResult(q, { status: "running" }).status, "IN_PROGRESS");
   assert.equal(parseTaskResult(q, { status: "queued" }).status, "QUEUED");
   assert.equal(parseTaskResult(q, { status: "weird" }).status, "UNKNOWN");
-  assert.deepEqual(parseTaskResult(q, { status: "failed", error: { message: "boom" } }), { status: "FAILURE", progress: "100%", reason: "boom" });
+  assert.deepEqual(parseTaskResult(q, { id: q.taskId, status: "failed", error: { message: "boom" } }), { status: "FAILURE", progress: "100%", reason: "boom" });
   const done = { id: "cgt-1", status: "succeeded", content: { video_url: "https://cdn.example/v.mp4", resolution: "480p" }, usage: { completion_tokens: 40000, total_tokens: 40000 } };
   assert.equal(parseTaskResult(q, done).status, "SUCCESS");
   assert.deepEqual(extractUsageOnComplete(q, { status: "SUCCESS" }, done), { tokens: 40000, resolution: "480p" });
@@ -660,10 +714,22 @@ test("README lists every declared model", () => {
   }
 });
 
+test("refreshing a signed URL never swaps the stored video for another task", () => {
+  const old = globalThis.utils;
+  const ctx = { baseUrl: BASE, upstreamTaskId: "cgt-A", artifactKey: "video", apiKey: "k", data: { ...meteredVideo, id: "cgt-A" } };
+  try {
+    for (const id of ["cgt-B", undefined, ["cgt-A"]]) {
+      globalThis.utils = { fetch() { return { status: 200, body: { id, content: { video_url: "https://cdn.example/wrong.mp4" } } }; } };
+      assert.equal(buildContentRequest(ctx).url, meteredVideo.content.video_url);
+      assert.throws(() => buildContentRequest({ ...ctx, data: { ...ctx.data, id: "cgt-B" } }), /artifact_not_found/);
+    }
+  } finally { globalThis.utils = old; }
+});
+
 test("video download refreshes signed URLs without leaking credentials to storage", () => {
   const old = globalThis.utils;
   const requests = [];
-  globalThis.utils = { fetch(req) { requests.push(req); return { status: 200, body: { content: { video_url: "https://cdn.example/fresh.mp4" } } }; } };
+  globalThis.utils = { fetch(req) { requests.push(req); return { status: 200, body: { id: "cgt-1", content: { video_url: "https://cdn.example/fresh.mp4" } } }; } };
   try {
     const got = buildContentRequest({ baseUrl: PREFIXED, upstreamTaskId: "cgt-1", artifactKey: "video", apiKey: "k", clientRequest: { method: "GET" }, data: { content: { video_url: "https://cdn.example/old.mp4" } } });
     assert.equal(requests[0].url, BASE + "/api/v3/contents/generations/tasks/cgt-1");
