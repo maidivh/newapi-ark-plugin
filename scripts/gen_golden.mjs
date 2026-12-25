@@ -119,6 +119,17 @@ add("seedance upgraded job completes without a reported tier", "parseTaskResult"
 add("seedance upgraded job keeps the original billing tier", "extractUsageOnComplete", [oldQuery, { status: "SUCCESS" }, noTier]);
 addError("seedance missing legacy tier still bounds token usage", "parseTaskResult", [oldQuery, { ...noTier, usage: { total_tokens: 20000000 } }]);
 addError("seedance legacy tier cannot be explicitly invalid", "parseTaskResult", [oldQuery, { ...noTier, resolution: null }]);
+const oldRunning = { id: done.id, status: "running", resolution: "720p" };
+const oldWithTier = { ...oldQuery, data: oldRunning };
+const excessive = { ...noTier, duration: 5, usage: { completion_tokens: 2000000, total_tokens: 2000000 } };
+add("seedance old task remembers the last identified tier", "parseTaskResult", [oldWithTier, { status: "running" }]);
+addError("seedance old task missing a tier cannot assume 4K", "parseTaskResult", [oldQuery, excessive]);
+addError("seedance old task uses the last confirmed tier", "parseTaskResult", [oldWithTier, excessive]);
+add("seedance old task cannot charge unsupported usage", "extractUsageOnComplete", [oldWithTier, {}, excessive]);
+const referenceQuery = { ...queried26, state: { resolution: "720p", maxSeconds: 35 } };
+const referenceReceipt = { ...receipt26, duration: 5, usage: { completion_tokens: 900000, total_tokens: 194400 } };
+add("seedance reference fallback settles the valid total", "extractUsageOnComplete", [referenceQuery, {}, referenceReceipt]);
+add("seedance downstream gateway independently checks reference usage", "parseTaskResult", [{ ...referenceQuery, upstream: { kind: "new_api" } }, referenceReceipt]);
 add("seedance recovered receipt", "parseTaskResult", [queried26, receipt26]);
 add("seedance artifacts", "listArtifacts", [{ status: "SUCCESS", model: vid.model, upstreamModel: vid.model, data: done }]);
 add("seedance download", "buildContentRequest", [{ artifactKey: "video", baseUrl: BASE, apiKey: "k", model: vid.model, data: done, clientRequest: { method: "GET" }, upstream: { kind: "vendor" } }]);

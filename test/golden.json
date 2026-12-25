@@ -2067,6 +2067,186 @@
       "expectedError": "Invalid Seedance video URL, resolution or token usage"
     },
     {
+      "name": "seedance old task remembers the last identified tier",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null,
+          "data": {
+            "id": "cgt-1",
+            "status": "running",
+            "resolution": "720p"
+          }
+        },
+        {
+          "status": "running"
+        }
+      ],
+      "expected": {
+        "status": "IN_PROGRESS",
+        "progress": "50%",
+        "state": {
+          "legacyResolution": "720p"
+        }
+      }
+    },
+    {
+      "name": "seedance old task missing a tier cannot assume 4K",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null
+        },
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4"
+          },
+          "usage": {
+            "completion_tokens": 2000000,
+            "total_tokens": 2000000
+          },
+          "duration": 5
+        }
+      ],
+      "expectedError": "Invalid Seedance video URL, resolution or token usage"
+    },
+    {
+      "name": "seedance old task uses the last confirmed tier",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null,
+          "data": {
+            "id": "cgt-1",
+            "status": "running",
+            "resolution": "720p"
+          }
+        },
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4"
+          },
+          "usage": {
+            "completion_tokens": 2000000,
+            "total_tokens": 2000000
+          },
+          "duration": 5
+        }
+      ],
+      "expectedError": "Invalid Seedance video URL, resolution or token usage"
+    },
+    {
+      "name": "seedance old task cannot charge unsupported usage",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null,
+          "data": {
+            "id": "cgt-1",
+            "status": "running",
+            "resolution": "720p"
+          }
+        },
+        {},
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4"
+          },
+          "usage": {
+            "completion_tokens": 2000000,
+            "total_tokens": 2000000
+          },
+          "duration": 5
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "seedance reference fallback settles the valid total",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 35
+          }
+        },
+        {},
+        {
+          "id": "cgt-2",
+          "status": "succeeded",
+          "resolution": "720p",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4",
+            "resolution": "1080p"
+          },
+          "usage": {
+            "completion_tokens": 900000,
+            "total_tokens": 194400
+          },
+          "duration": 5
+        }
+      ],
+      "expected": {
+        "tokens": 194400,
+        "resolution": "720p"
+      }
+    },
+    {
+      "name": "seedance downstream gateway independently checks reference usage",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-6-261215",
+          "taskId": "cgt-2",
+          "state": {
+            "resolution": "720p",
+            "maxSeconds": 35
+          },
+          "upstream": {
+            "kind": "new_api"
+          }
+        },
+        {
+          "id": "cgt-2",
+          "status": "succeeded",
+          "resolution": "720p",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4",
+            "resolution": "1080p"
+          },
+          "usage": {
+            "completion_tokens": 900000,
+            "total_tokens": 194400
+          },
+          "duration": 5
+        }
+      ],
+      "expected": {
+        "status": "SUCCESS",
+        "progress": "100%",
+        "url": "https://cdn.example/v.mp4",
+        "completionTokens": 194400,
+        "totalTokens": 194400
+      }
+    },
+    {
       "name": "seedance recovered receipt",
       "hook": "parseTaskResult",
       "args": [
@@ -2283,7 +2463,7 @@
         }
       ],
       "expected": {
-        "url": "http://middle.example:3000/byaiden_ark/api/v3/contents/generations/tasks/task_mid",
+        "url": "http://middle.example:3000/byaiden_ark/api/v3/contents/generations/tasks/task_mid?ark_usage=receipt",
         "method": "GET",
         "headers": {
           "Accept": "application/json",

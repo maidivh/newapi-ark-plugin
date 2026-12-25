@@ -599,6 +599,106 @@ test("a public query does not fabricate a billing tier or usage for an unresolve
     const receipt = { ...meteredVideo, usage: { completion_tokens: 20000000, total_tokens: 194400 } };
     const result = render({}, { status: "SUCCESS", data: receipt });
     assert.deepEqual(result.usage, { completion_tokens: 194400, total_tokens: 194400 });
+    const noTier = render({}, { status: "SUCCESS", data: { ...receipt, resolution: undefined } });
+    assert.deepEqual(noTier.usage, result.usage);
+  }
+});
+
+test("old polls only reuse a matching task's top-level tier for validation", () => {
+  for (const model of VIDEOS) {
+    const old = { model, taskId: "cgt-same", state: null };
+    const previous = { status: "running", id: old.taskId, resolution: "720p" };
+    const receipt = { ...meteredVideo, id: old.taskId, resolution: undefined, duration: 5 };
+    const inflated = { ...receipt, usage: { completion_tokens: 2000000, total_tokens: 2000000 } };
+    const saved = parseTaskResult(old, previous).state;
+    for (const query of [old, { ...old, data: previous }, { ...old, state: saved }]) {
+      assert.throws(() => parseTaskResult(query, inflated), /usage/);
+      assert.equal(extractUsageOnComplete(query, {}, inflated), null);
+      assert.deepEqual(extractUsageOnComplete(query, {}, receipt), { tokens: 108900 });
+    }
+    const known = { ...old, data: previous };
+    const trapped = { ...receipt, content: { ...receipt.content, resolution: "4k" } };
+    assert.deepEqual(extractUsageOnComplete(known, {}, trapped), { tokens: 108900 });
+    const later = parseTaskResult(known, { status: "running" });
+    assert.deepEqual(later.state, saved);
+    assert.ok(saved);
+    for (const state of [null, saved]) {
+      const q = { ...old, state, data: previous };
+      const wrong = { ...receipt, resolution: model === SEEDANCE_26 ? "1080p" : "480p" };
+      assert.throws(() => parseTaskResult(q, wrong), /resolution/);
+    }
+  }
+});
+
+test("an older high-resolution task needs its own evidence to expand a missing-tier limit", () => {
+  const q = { model: "doubao-seedance-2-5-260628", taskId: "cgt-old", state: null };
+  const previous = { id: q.taskId, status: "running", resolution: "4k" };
+  const receipt = { ...meteredVideo, id: q.taskId, resolution: undefined, duration: 5, usage: { completion_tokens: 972000 } };
+  for (const data of [undefined, { ...previous, id: "other" }, { ...previous, id: undefined }, { ...previous, status: "failed" }]) {
+    assert.throws(() => parseTaskResult({ ...q, data }, receipt), /usage/);
+  }
+  const state = parseTaskResult(q, previous).state;
+  for (const query of [{ ...q, data: previous }, { ...q, state }]) {
+    const parsed = parseTaskResult(query, receipt);
+    assert.deepEqual(extractUsageOnComplete(query, parsed, receipt), { tokens: 972000 });
+  }
+  const running = { ...q, data: { ...previous, resolution: "720p" } };
+  const huge = { ...receipt, usage: { total_tokens: 900000 } };
+  assert.throws(() => parseTaskResult(running, huge), /usage/);
+});
+
+test("chained Ark gateways replay the receipt with the same billable quantity at every hop", () => {
+  for (const model of VIDEOS) {
+    const max = VIDEO_MODELS[model].maxDuration;
+    for (const [ref, first, second, resolution, billed] of [
+      [true, max === 30 ? 900000 : 550000, 194400, "720p", 194400],
+      [false, 300000, 108000, undefined, 108000],
+      [false, 194400, 108000, "720p", 108000],
+      [false, 108000, 300000, "720p", 108000],
+      [true, 194400, 194400, "720p", 194400],
+    ]) {
+      const req = { model, prompt: "sea", seconds: "5", metadata: { resolution: "720p", content: ref ? [referenceVideo] : [] } };
+      let data = { ...meteredVideo, id: "ark-id", model, duration: 5, resolution, usage: { completion_tokens: first, total_tokens: second } };
+      for (let hop = 0; hop < 3; hop++) {
+        const ctx = hop ? gateway(req) : driver(req);
+        const { taskId, state } = parseSubmitResponse(ctx, { body: { id: data.id } });
+        const q = { model, taskId, state, upstream: ctx.upstream, baseUrl: ctx.baseUrl, apiKey: ctx.apiKey };
+        const parsed = parseTaskResult(q, data);
+        assert.equal(parsed.status, "SUCCESS");
+        assert.equal(parsed.totalTokens, billed);
+        assert.deepEqual(extractUsageOnComplete(q, parsed, data), { tokens: billed, resolution: "720p" });
+        const id = "task-" + hop;
+        const task = deepFreeze({ task_id: id, status: "SUCCESS", data: { ...data, id } });
+        if (ref) {
+          for (const render of [native.taskStatus, protocols.openai_video.render]) {
+            assert.deepEqual(render({}, task).usage, { completion_tokens: billed, total_tokens: billed });
+          }
+        }
+        const next = buildQueryRequest({ ...gateway(req), taskId: id });
+        const query = { ark_usage: new URL(next.url).searchParams.getAll("ark_usage") };
+        const view = native.taskStatus({ query }, task);
+        assert.equal(view.id, id);
+        assert.equal(view.usage.completion_tokens, first);
+        assert.equal(view.usage.total_tokens, second);
+        for (const status of ["FAILURE", "IN_PROGRESS"]) {
+          assert.equal(native.taskStatus({ query }, { ...task, status }).usage, undefined);
+        }
+        data = view;
+      }
+    }
+  }
+});
+
+test("a historical reference bill cannot be inferred from output duration alone", () => {
+  for (const model of VIDEOS) {
+    const data = { ...meteredVideo, model, duration: 5, usage: { completion_tokens: 194400, total_tokens: 108000 } };
+    const task = deepFreeze({ status: "SUCCESS", task_id: "task-old", data });
+    for (const render of [native.taskStatus, protocols.openai_video.render]) {
+      assert.equal(render({}, task).usage, undefined);
+    }
+    const input = { model, state: { resolution: "720p", maxSeconds: 5 + VIDEO_MODELS[model].maxDuration } };
+    assert.throws(() => parseTaskResult(input, data), /usage/);
+    assert.equal(extractUsageOnComplete(input, {}, data), null);
   }
 });
 
@@ -621,8 +721,8 @@ test("in-flight tasks without plugin state retain the frozen tier and only repla
       assert.equal(extractUsageOnComplete(q, {}, bad), null);
     }
     const areas = { "480p": 992 * 432, "720p": 1112 * 834, "1080p": 2206 * 946, "4k": 3326 * 2494 };
-    const maximum = Math.max(...VIDEO_MODELS[model].resolutions.map((r) => areas[r]));
-    const peak = Math.ceil(maximum * (2 * VIDEO_MODELS[model].maxDuration + 1) * 24 / 1024);
+    const smallest = Math.min(...VIDEO_MODELS[model].resolutions.map((r) => areas[r]));
+    const peak = Math.ceil(smallest * (2 * VIDEO_MODELS[model].maxDuration + 1) * 24 / 1024);
     assert.equal(parseTaskResult(q, { ...reply, usage: { total_tokens: peak } }).totalTokens, peak);
     assert.throws(() => parseTaskResult(q, { ...reply, usage: { total_tokens: peak + 1 } }), /usage/);
   }
@@ -640,7 +740,16 @@ test("both video query routes expose only settled counters without private task 
       for (const render of [native.taskStatus, protocols.openai_video.render]) {
         const result = render({}, task);
         assert.equal(result.id, task.task_id);
-        assert.deepEqual(result.usage, { completion_tokens: 108000, total_tokens: 108000, tool_usage });
+        if (completion_tokens === 300000) {
+          // This pair also fits a pre-upgrade reference job. The public
+          // presenter has no access to the private five-second reservation.
+          assert.equal(result.usage, undefined);
+          const upstream = native.taskStatus({ query: { ark_usage: ["receipt"] } }, task);
+          assert.deepEqual(upstream.usage, reply.usage);
+          assert.equal(parseTaskResult({ ...q, taskId: task.task_id }, upstream).totalTokens, 108000);
+        } else {
+          assert.deepEqual(result.usage, { completion_tokens: 108000, total_tokens: 108000, tool_usage });
+        }
         for (const status of ["FAILURE", "IN_PROGRESS"]) {
           assert.equal(render({}, { ...task, status, data: { ...task.data, status: "failed" } }).usage, undefined);
         }
@@ -767,7 +876,7 @@ test("new_api: task requests go to the other gateway's copies of the Ark routes"
   const vid = buildSubmitRequest(gateway(videoDecode({ model: VID, prompt: "x" }).requestBody));
   assert.equal(vid.url, "http://middle.example:3000/" + PLUGIN_KEY + "/api/v3/contents/generations/tasks");
   const q = buildQueryRequest(deepFreeze({ taskId: "task_mid", baseUrl: "http://middle.example:3000", apiKey: "sk-gw", upstream: { kind: "new_api" } }));
-  assert.equal(q.url, "http://middle.example:3000/" + PLUGIN_KEY + "/api/v3/contents/generations/tasks/task_mid");
+  assert.equal(q.url, "http://middle.example:3000/" + PLUGIN_KEY + "/api/v3/contents/generations/tasks/task_mid?ark_usage=receipt");
   const content = buildContentRequest(deepFreeze({ artifactKey: "video", upstreamTaskId: "task_mid", baseUrl: "http://middle.example:3000/", apiKey: "sk-gw", upstream: { kind: "new_api" }, clientRequest: { method: "GET" }, data: {} }));
   assert.deepEqual(content, { url: "http://middle.example:3000/v1/tasks/task_mid/artifacts/video/content", method: "GET", headers: { Authorization: "Bearer sk-gw" } });
 });

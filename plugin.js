@@ -35,7 +35,7 @@ export const meta = {
   "apiVersion": 1,
   "key": "byaiden_ark",
   "name": { "en": "Volcengine Ark", "zh": "火山方舟" },
-  "version": "1.2.1-local.5",
+  "version": "1.2.1-local.6",
   "author": { "name": "ByAiden", "url": "https://github.com/ByAiden" },
   "description": {
     "en": "Volcengine Ark text, embedding, Seedream image and Seedance video models on one channel",
@@ -1059,12 +1059,13 @@ export const native = {
     const data = isObject(task.data) ? task.data : {};
     return Object.assign({}, data, { id: task.task_id });
   },
-  // Keep Ark's envelope but expose only usage accepted for settlement.
+  // Gateway polls can request the original counters for independent validation.
   taskStatus: function (ctx, task) {
     const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "running", SUCCESS: "succeeded", FAILURE: "failed" };
     const data = isObject(task.data) ? task.data : {};
     const output = Object.assign({}, data, { id: task.task_id });
-    const usage = settledVideoUsage(task);
+    const mode = ctx && ctx.query && ctx.query.ark_usage;
+    const usage = settledVideoUsage(task, Array.isArray(mode) && mode.length === 1 && mode[0] === "receipt");
     if (usage) output.usage = usage;
     else delete output.usage;
     if (typeof output.status !== "string") output.status = statusMap[task.status] || "queued";
@@ -1276,29 +1277,32 @@ export function extractUsageOnSubmit(ctx, body) {
 }
 
 export function buildQueryRequest(ctx) {
-  return { url: mediaRoot(ctx) + "/api/v3/contents/generations/tasks/" + encodeURIComponent(ctx.taskId), method: "GET", headers: { Accept: "application/json", Authorization: bearer(ctx) } };
+  const suffix = viaGateway(ctx) ? "?ark_usage=receipt" : "";
+  return { url: mediaRoot(ctx) + "/api/v3/contents/generations/tasks/" + encodeURIComponent(ctx.taskId) + suffix, method: "GET", headers: { Accept: "application/json", Authorization: bearer(ctx) } };
 }
 
-// Ark reports resolution at the top level. A nested field is only a fallback
-// for older tasks without a saved submission tier.
-function receiptResolution(body, state) {
-  let raw = body.resolution;
-  if (raw === undefined && state) raw = state.resolution;
-  if (raw === undefined && isObject(body.content)) raw = body.content.resolution;
-  if (raw === undefined && (state === undefined || state === null)) return undefined;
-  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+// A pre-upgrade job may have no submission state. Only remember an explicit
+// top-level tier from a progress response belonging to this upstream job.
+// It can constrain validation but must never replace the frozen price tier.
+function progressTier(task, body, profile) {
+  if (!task.taskId || !isObject(body) || body.id !== task.taskId) return undefined;
+  if (body.status !== "running" && body.status !== "queued") return undefined;
+  const tier = typeof body.resolution === "string" ? body.resolution.trim().toLowerCase() : "";
+  return profile.resolutions.includes(tier) ? tier : undefined;
 }
 
 // Allow any supported aspect ratio and one second for frame rounding.
 function videoTokenLimit(seconds, resolution, profile) {
-  const tiers = resolution === undefined ? profile.resolutions : [resolution];
   let limit = 0;
-  for (const tier of tiers) {
-    for (const ratio of ["16:9", "4:3", "1:1", "21:9"]) {
-      limit = Math.max(limit, Math.ceil(estimateTokens(seconds + 1, tier, ratio, profile)));
-    }
+  for (const ratio of ["16:9", "4:3", "1:1", "21:9"]) {
+    limit = Math.max(limit, Math.ceil(estimateTokens(seconds + 1, resolution, ratio, profile)));
   }
   return limit;
+}
+
+function reportedDuration(body, profile) {
+  const seconds = body.duration;
+  return Number.isInteger(seconds) && seconds >= 4 && seconds <= profile.maxDuration ? seconds : undefined;
 }
 
 // Ark's two video counters are equivalent. Two distinct values inside the
@@ -1307,37 +1311,33 @@ function videoCounters(usage) {
   return [usage.completion_tokens, usage.total_tokens].filter((n) => Number.isInteger(n) && n > 0);
 }
 
-function settledVideoUsage(task) {
+function settledVideoUsage(task, receiptMode) {
   const usage = task.data && task.data.usage;
   if (task.status !== "SUCCESS" || !isObject(usage) || task.data.status !== "succeeded") return null;
   const counters = videoCounters(usage);
   if (!counters.length) return null;
+  // Only the caller polling this gateway can replay the original bounds.
+  // Never feed it a number reconstructed by a public presenter.
+  if (receiptMode && counters.length === 2 && counters[0] !== counters[1]) return usage;
   let tokens = counters[0];
   if (counters.length === 2 && counters[0] > counters[1]) {
-    // TaskView omits the original reservation. A conflict within even the
-    // shortest possible reservation could only have settled under the old
-    // completion-first rule. Preserve that result on historical reads.
+    // Both counters could belong to a historical completion-first receipt.
+    // TaskView omits the original reservation, including reference video.
+    // Only prefer the smaller counter if the first exceeds even that ceiling.
     const profile = videoProfile(task.data);
-    const resolution = receiptResolution(task.data);
-    if (resolution !== undefined && !profile.resolutions.includes(resolution)) return null;
-    const absoluteLimit = videoTokenLimit(profile.maxDuration * 2, resolution, profile);
-    if (tokens > absoluteLimit) {
-      if (counters[1] > absoluteLimit) return null;
+    const tier = typeof task.data.resolution === "string" ? task.data.resolution.trim().toLowerCase() : "";
+    if (task.data.resolution !== undefined && !profile.resolutions.includes(tier)) return null;
+    const output = reportedDuration(task.data, profile);
+    const seconds = (output || profile.maxDuration) + profile.maxDuration;
+    const maximum = tier ? videoTokenLimit(seconds, tier, profile)
+      : Math.max(...profile.resolutions.map((r) => videoTokenLimit(seconds, r, profile)));
+    if (tokens > maximum) {
+      if (counters[1] > maximum) return null;
       tokens = counters[1];
-    } else {
-      if (!resolution) return null;
-      const duration = task.data.duration;
-      const seconds = Number.isInteger(duration) && duration >= 4 && duration <= profile.maxDuration ? duration : 4;
-      const limit = videoTokenLimit(seconds, resolution, profile);
-      if (tokens > limit) {
-        // The unseen reservation may also include a reference clip. If the
-        // smaller value cannot explain even the output, avoid reporting it
-        // as the paid quantity. This check never changes settlement.
-        const pixels = Math.min(...VIDEO_SIZES[resolution].map(([w, h]) => w * h));
-        const outputFloor = Math.floor((seconds - 1) * pixels * 24 / 1024);
-        if (counters[1] < outputFloor || counters[1] > limit) return null;
-        tokens = counters[1];
-      }
+    } else if (!tier || tokens > videoTokenLimit(output || 4, tier, profile)) {
+      // The same public response could have been billed under different
+      // input conditions. Suppress the disputed value on both public routes.
+      return null;
     }
   }
   return Object.assign({}, usage, { completion_tokens: tokens, total_tokens: tokens });
@@ -1351,19 +1351,31 @@ function videoReceipt(task, body) {
   if (!link || (link[1] && (Number(link[1]) < 1 || Number(link[1]) > 65535))) return null;
 
   const profile = videoProfile(task);
-  const state = task && task.state;
-  const resolution = receiptResolution(body, state);
-  if (resolution !== undefined && !profile.resolutions.includes(resolution)) return null;
-  if (state && state.resolution && state.resolution !== resolution) return null;
+  const state = task.state || {};
+  const previous = state.resolution || state.legacyResolution || progressTier(task, task.data, profile);
+  // A tier from a progress update constrains the receipt but is not a
+  // settlement fact. Never let a nested hint override either saved tier.
+  let raw = body.resolution;
+  if (raw === undefined) raw = state.resolution;
+  if (raw === undefined && !previous) raw = body.content.resolution;
+  if (raw !== undefined && typeof raw !== "string") return null;
+  const resolution = raw === undefined ? undefined : raw.trim().toLowerCase();
+  if (previous && resolution !== undefined && previous !== resolution) return null;
+  const tier = resolution === undefined ? previous : resolution;
+  if (tier !== undefined && !profile.resolutions.includes(tier)) return null;
 
-  // Pre-upgrade jobs can lack both state and receipt tier. Bound usage by
-  // the model's supported tiers without inventing a tier for settlement.
-  let seconds = profile.maxDuration * 2;
-  if (state && Number.isInteger(state.maxSeconds) && state.maxSeconds > 0) seconds = Math.min(seconds, state.maxSeconds);
-  const limit = videoTokenLimit(seconds, resolution, profile);
-  const counters = videoCounters(body.usage).filter((n) => n <= limit);
-  if (!counters.length || (counters.length === 2 && counters[0] !== counters[1])) return null;
-  return { tokens: counters[0], resolution, url };
+  const seconds = Number.isInteger(state.maxSeconds) && state.maxSeconds > 0
+    ? Math.min(state.maxSeconds, profile.maxDuration * 2)
+    : (reportedDuration(body, profile) || profile.maxDuration) + profile.maxDuration;
+  // Without tier evidence a count must be safe at every possible frozen
+  // price tier. Do not infer a higher resolution from a large counter.
+  const limit = tier ? videoTokenLimit(seconds, tier, profile)
+    : Math.min(...profile.resolutions.map((r) => videoTokenLimit(seconds, r, profile)));
+  const counters = videoCounters(body.usage);
+  if (!tier && counters.length === 2 && counters[0] !== counters[1]) return null;
+  const valid = counters.filter((n) => n <= limit);
+  if (!valid.length || (valid.length === 2 && valid[0] !== valid[1])) return null;
+  return { tokens: valid[0], resolution, url };
 }
 
 export function parseTaskResult(ctx, body) {
@@ -1371,8 +1383,15 @@ export function parseTaskResult(ctx, body) {
   // Progress updates may omit the ID. Never finalize an unbound task.
   const terminal = ["succeeded", "failed", "expired", "cancelled"].includes(body.status);
   if (ctx.taskId && (terminal || body.id !== undefined) && body.id !== ctx.taskId) fail("Invalid Seedance task id");
-  if (body.status === "queued") return { status: "QUEUED", progress: "10%" };
-  if (body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
+  if (body.status === "queued" || body.status === "running") {
+    const result = body.status === "queued" ? { status: "QUEUED", progress: "10%" } : { status: "IN_PROGRESS", progress: "50%" };
+    if (!ctx.state) {
+      const profile = videoProfile(ctx);
+      const tier = progressTier(ctx, ctx.data, profile) || progressTier(ctx, body, profile);
+      if (tier) result.state = { legacyResolution: tier };
+    }
+    return result;
+  }
   if (body.status === "succeeded") {
     const receipt = videoReceipt(ctx, body);
     // A parse error retries the same task under the host's polling policy.
