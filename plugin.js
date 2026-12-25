@@ -35,7 +35,7 @@ export const meta = {
   "apiVersion": 1,
   "key": "byaiden_ark",
   "name": { "en": "Volcengine Ark", "zh": "火山方舟" },
-  "version": "1.2.1-local.4",
+  "version": "1.2.1-local.5",
   "author": { "name": "ByAiden", "url": "https://github.com/ByAiden" },
   "description": {
     "en": "Volcengine Ark text, embedding, Seedream image and Seedance video models on one channel",
@@ -1152,13 +1152,12 @@ export function buildSubmitRequest(ctx) {
   }
   if (viaRelay(ctx)) fail(RELAY_VIDEO_ERROR);
   const req = ctx.requestBody || {};
-  const resolution = videoResolution(ctx);
-  const profile = videoProfile(ctx);
+  const { resolution, duration, profile } = videoReservation(ctx);
   if (req.vendorBody) {
     const sent = Object.assign({}, req.vendorBody, { model: ctx.upstreamModel || req.vendorBody.model });
     sent.content = rewriteDraftTaskContent(sent.content, ctx.originTasks);
     if (sent.resolution === undefined) sent.resolution = resolution;
-    sent.duration = videoDuration(undefined, sent, profile);
+    sent.duration = duration;
     validateVideo(sent, profile);
     return { url: mediaRoot(ctx) + "/api/v3/contents/generations/tasks", method: "POST", headers: jsonHeaders(ctx), body: sent, action: videoAction(sent.content), rewriteModel: sent.model };
   }
@@ -1175,7 +1174,7 @@ export function buildSubmitRequest(ctx) {
   for (const key of ["ratio", "watermark", "seed", "camera_fixed", "generate_audio", "return_last_frame"]) {
     if (req[key] !== undefined && body[key] === undefined) body[key] = req[key];
   }
-  body.duration = videoDuration(req.seconds, body, profile);
+  body.duration = duration;
   body.resolution = resolution;
   body.model = ctx.upstreamModel || body.model;
   validateVideo(body, profile);
@@ -1246,14 +1245,16 @@ function videoReservation(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
   const profile = videoProfile(ctx);
-  const duration = videoDuration(req.seconds, metadata, profile);
+  // Generic task submissions can include both formats. The native body owns
+  // its timing and ratio, including the defaults we send when they are absent.
+  const duration = videoDuration(req.vendorBody ? undefined : req.seconds, metadata, profile);
+  const ratio = !req.vendorBody && metadata.ratio === undefined ? req.ratio : metadata.ratio;
   const video = hasVideo(metadata.content);
   // Ark meters the total reference clip length, unavailable at submission.
   // Reserve the input ceiling once and replace the estimate with Ark's usage.
   const maxSeconds = (duration === -1 ? profile.maxDuration : duration) + (video ? profile.maxDuration : 0);
   const resolution = videoResolution(ctx);
-  const ratio = metadata.ratio === undefined ? req.ratio : metadata.ratio;
-  return { maxSeconds, resolution, ratio, profile, video };
+  return { duration, maxSeconds, resolution, ratio, profile, video };
 }
 
 export function extractUsage(ctx) {
@@ -1284,7 +1285,20 @@ function receiptResolution(body, state) {
   let raw = body.resolution;
   if (raw === undefined && state) raw = state.resolution;
   if (raw === undefined && isObject(body.content)) raw = body.content.resolution;
+  if (raw === undefined && (state === undefined || state === null)) return undefined;
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+// Allow any supported aspect ratio and one second for frame rounding.
+function videoTokenLimit(seconds, resolution, profile) {
+  const tiers = resolution === undefined ? profile.resolutions : [resolution];
+  let limit = 0;
+  for (const tier of tiers) {
+    for (const ratio of ["16:9", "4:3", "1:1", "21:9"]) {
+      limit = Math.max(limit, Math.ceil(estimateTokens(seconds + 1, tier, ratio, profile)));
+    }
+  }
+  return limit;
 }
 
 // Ark's two video counters are equivalent. Two distinct values inside the
@@ -1298,10 +1312,34 @@ function settledVideoUsage(task) {
   if (task.status !== "SUCCESS" || !isObject(usage) || task.data.status !== "succeeded") return null;
   const counters = videoCounters(usage);
   if (!counters.length) return null;
-  // Public TaskView omits the private duration limit. After videoReceipt
-  // accepts a task, differing positive counters can only mean the larger
-  // exceeded that limit. Never apply this inference to an unsettled task.
-  const tokens = Math.min(...counters);
+  let tokens = counters[0];
+  if (counters.length === 2 && counters[0] > counters[1]) {
+    // TaskView omits the original reservation. A conflict within even the
+    // shortest possible reservation could only have settled under the old
+    // completion-first rule. Preserve that result on historical reads.
+    const profile = videoProfile(task.data);
+    const resolution = receiptResolution(task.data);
+    if (resolution !== undefined && !profile.resolutions.includes(resolution)) return null;
+    const absoluteLimit = videoTokenLimit(profile.maxDuration * 2, resolution, profile);
+    if (tokens > absoluteLimit) {
+      if (counters[1] > absoluteLimit) return null;
+      tokens = counters[1];
+    } else {
+      if (!resolution) return null;
+      const duration = task.data.duration;
+      const seconds = Number.isInteger(duration) && duration >= 4 && duration <= profile.maxDuration ? duration : 4;
+      const limit = videoTokenLimit(seconds, resolution, profile);
+      if (tokens > limit) {
+        // The unseen reservation may also include a reference clip. If the
+        // smaller value cannot explain even the output, avoid reporting it
+        // as the paid quantity. This check never changes settlement.
+        const pixels = Math.min(...VIDEO_SIZES[resolution].map(([w, h]) => w * h));
+        const outputFloor = Math.floor((seconds - 1) * pixels * 24 / 1024);
+        if (counters[1] < outputFloor || counters[1] > limit) return null;
+        tokens = counters[1];
+      }
+    }
+  }
   return Object.assign({}, usage, { completion_tokens: tokens, total_tokens: tokens });
 }
 
@@ -1315,17 +1353,14 @@ function videoReceipt(task, body) {
   const profile = videoProfile(task);
   const state = task && task.state;
   const resolution = receiptResolution(body, state);
-  if (!profile.resolutions.includes(resolution)) return null;
+  if (resolution !== undefined && !profile.resolutions.includes(resolution)) return null;
   if (state && state.resolution && state.resolution !== resolution) return null;
 
-  // Older tasks lack state. Bound both input and output by the model maximum.
-  // Allow any supported aspect ratio and one second for frame rounding.
+  // Pre-upgrade jobs can lack both state and receipt tier. Bound usage by
+  // the model's supported tiers without inventing a tier for settlement.
   let seconds = profile.maxDuration * 2;
   if (state && Number.isInteger(state.maxSeconds) && state.maxSeconds > 0) seconds = Math.min(seconds, state.maxSeconds);
-  let limit = 0;
-  for (const ratio of ["16:9", "4:3", "1:1", "21:9"]) {
-    limit = Math.max(limit, Math.ceil(estimateTokens(seconds + 1, resolution, ratio, profile)));
-  }
+  const limit = videoTokenLimit(seconds, resolution, profile);
   const counters = videoCounters(body.usage).filter((n) => n <= limit);
   if (!counters.length || (counters.length === 2 && counters[0] !== counters[1])) return null;
   return { tokens: counters[0], resolution, url };
@@ -1421,7 +1456,10 @@ export function extractUsageOnComplete(task, taskResult, body) {
   }
   if (!isObject(body) || body.status !== "succeeded" || (task.taskId && body.id !== task.taskId)) return null;
   const receipt = videoReceipt(task, body);
-  return receipt ? { tokens: receipt.tokens, resolution: receipt.resolution } : null;
+  if (!receipt) return null;
+  // Completion facts overlay the original pricing snapshot in New API.
+  if (receipt.resolution === undefined) return { tokens: receipt.tokens };
+  return { tokens: receipt.tokens, resolution: receipt.resolution };
 }
 
 // ---------------------------------------------------------------------------

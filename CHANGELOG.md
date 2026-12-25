@@ -1,7 +1,7 @@
 ---
 changelogVersion: 1
 plugin: "byaiden_ark"
-version: "1.2.1-local.4"
+version: "1.2.1-local.5"
 locale: "en"
 translations:
   zh-CN: CHANGELOG.zh-CN.md
@@ -9,7 +9,7 @@ translations:
 
 # Changelog
 
-## [1.2.1-local.4]
+## [1.2.1-local.5]
 
 ### Added
 
@@ -17,6 +17,7 @@ translations:
 
 ### Fixed
 
+- Reserve the duration and ratio actually sent for generic Ark tasks. Preserve the original billing tier on older jobs with no resolution and respect historical completion counts when reading past results.
 - Verify upstream task IDs on video receipts and signed URL refreshes. Retry conflicting valid counters and show the settled usage on both native and OpenAI video queries.
 - Seedance requests with reference video and no duration reserve the maximum output duration sent as automatic, then settle on Ark usage. Estimates use the requested aspect ratio and recognize square and 4:3 preset sizes.
 - Seedance retries receipts with a missing video link, out-of-range usage or a top-level resolution that conflicts with the submitted tier. Nested fields cannot override Ark's top-level resolution.

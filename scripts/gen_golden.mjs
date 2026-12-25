@@ -109,6 +109,16 @@ add("seedance refuses another task's usage", "extractUsageOnComplete", [queried2
 const conflict = { ...receipt26, usage: { completion_tokens: 1, total_tokens: 108000 } };
 addError("seedance retries conflicting metered counters", "parseTaskResult", [queried26, conflict]);
 add("seedance cannot bill conflicting counters", "extractUsageOnComplete", [queried26, { status: "SUCCESS" }, conflict]);
+const mixed = drv({ model: standard26.model, seconds: "5", ratio: "4:3", vendorBody: { model: standard26.model, duration: 10, content: [{ type: "text", text: "sea" }] } });
+add("seedance generic wire time comes from the vendor body", "buildSubmitRequest", [mixed]);
+add("seedance generic reservation uses the wire time and ratio", "extractUsage", [mixed]);
+add("seedance generic receipt bounds use the wire time", "parseSubmitResponse", [mixed, { body: { id: "cgt-2" } }]);
+const oldQuery = { model: "doubao-seedance-2-5-260628", taskId: done.id, state: null };
+const noTier = { ...done, content: { video_url: done.content.video_url } };
+add("seedance upgraded job completes without a reported tier", "parseTaskResult", [oldQuery, noTier]);
+add("seedance upgraded job keeps the original billing tier", "extractUsageOnComplete", [oldQuery, { status: "SUCCESS" }, noTier]);
+addError("seedance missing legacy tier still bounds token usage", "parseTaskResult", [oldQuery, { ...noTier, usage: { total_tokens: 20000000 } }]);
+addError("seedance legacy tier cannot be explicitly invalid", "parseTaskResult", [oldQuery, { ...noTier, resolution: null }]);
 add("seedance recovered receipt", "parseTaskResult", [queried26, receipt26]);
 add("seedance artifacts", "listArtifacts", [{ status: "SUCCESS", model: vid.model, upstreamModel: vid.model, data: done }]);
 add("seedance download", "buildContentRequest", [{ artifactKey: "video", baseUrl: BASE, apiKey: "k", model: vid.model, data: done, clientRequest: { method: "GET" }, upstream: { kind: "vendor" } }]);

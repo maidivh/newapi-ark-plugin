@@ -1814,6 +1814,259 @@
       "expected": null
     },
     {
+      "name": "seedance generic wire time comes from the vendor body",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "requestBody": {
+            "model": "doubao-seedance-2-6-261215",
+            "seconds": "5",
+            "ratio": "4:3",
+            "vendorBody": {
+              "model": "doubao-seedance-2-6-261215",
+              "duration": 10,
+              "content": [
+                {
+                  "type": "text",
+                  "text": "sea"
+                }
+              ]
+            }
+          },
+          "requestHeaders": {
+            "Content-Type": "application/json"
+          },
+          "model": "doubao-seedance-2-6-261215",
+          "upstreamModel": "doubao-seedance-2-6-261215",
+          "baseUrl": "https://ark.cn-beijing.volces.com",
+          "apiKey": "test-key",
+          "authHeader": "test-key",
+          "upstream": {
+            "kind": "vendor"
+          },
+          "config": {},
+          "publicTaskId": "task_public"
+        }
+      ],
+      "expected": {
+        "url": "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "Authorization": "Bearer test-key"
+        },
+        "body": {
+          "model": "doubao-seedance-2-6-261215",
+          "duration": 10,
+          "content": [
+            {
+              "type": "text",
+              "text": "sea"
+            }
+          ],
+          "resolution": "720p"
+        },
+        "action": "text_to_video",
+        "rewriteModel": "doubao-seedance-2-6-261215"
+      }
+    },
+    {
+      "name": "seedance generic reservation uses the wire time and ratio",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "requestBody": {
+            "model": "doubao-seedance-2-6-261215",
+            "seconds": "5",
+            "ratio": "4:3",
+            "vendorBody": {
+              "model": "doubao-seedance-2-6-261215",
+              "duration": 10,
+              "content": [
+                {
+                  "type": "text",
+                  "text": "sea"
+                }
+              ]
+            }
+          },
+          "requestHeaders": {
+            "Content-Type": "application/json"
+          },
+          "model": "doubao-seedance-2-6-261215",
+          "upstreamModel": "doubao-seedance-2-6-261215",
+          "baseUrl": "https://ark.cn-beijing.volces.com",
+          "apiKey": "test-key",
+          "authHeader": "test-key",
+          "upstream": {
+            "kind": "vendor"
+          },
+          "config": {},
+          "publicTaskId": "task_public"
+        }
+      ],
+      "expected": {
+        "tokens": 216000,
+        "resolution": "720p",
+        "video_input": "none"
+      }
+    },
+    {
+      "name": "seedance generic receipt bounds use the wire time",
+      "hook": "parseSubmitResponse",
+      "args": [
+        {
+          "requestBody": {
+            "model": "doubao-seedance-2-6-261215",
+            "seconds": "5",
+            "ratio": "4:3",
+            "vendorBody": {
+              "model": "doubao-seedance-2-6-261215",
+              "duration": 10,
+              "content": [
+                {
+                  "type": "text",
+                  "text": "sea"
+                }
+              ]
+            }
+          },
+          "requestHeaders": {
+            "Content-Type": "application/json"
+          },
+          "model": "doubao-seedance-2-6-261215",
+          "upstreamModel": "doubao-seedance-2-6-261215",
+          "baseUrl": "https://ark.cn-beijing.volces.com",
+          "apiKey": "test-key",
+          "authHeader": "test-key",
+          "upstream": {
+            "kind": "vendor"
+          },
+          "config": {},
+          "publicTaskId": "task_public"
+        },
+        {
+          "body": {
+            "id": "cgt-2"
+          }
+        }
+      ],
+      "expected": {
+        "taskId": "cgt-2",
+        "taskData": {
+          "id": "cgt-2"
+        },
+        "state": {
+          "resolution": "720p",
+          "maxSeconds": 10
+        }
+      }
+    },
+    {
+      "name": "seedance upgraded job completes without a reported tier",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null
+        },
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4"
+          },
+          "usage": {
+            "completion_tokens": 40500,
+            "total_tokens": 40500
+          }
+        }
+      ],
+      "expected": {
+        "status": "SUCCESS",
+        "progress": "100%",
+        "url": "https://cdn.example/v.mp4",
+        "completionTokens": 40500,
+        "totalTokens": 40500
+      }
+    },
+    {
+      "name": "seedance upgraded job keeps the original billing tier",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null
+        },
+        {
+          "status": "SUCCESS"
+        },
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4"
+          },
+          "usage": {
+            "completion_tokens": 40500,
+            "total_tokens": 40500
+          }
+        }
+      ],
+      "expected": {
+        "tokens": 40500
+      }
+    },
+    {
+      "name": "seedance missing legacy tier still bounds token usage",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null
+        },
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4"
+          },
+          "usage": {
+            "total_tokens": 20000000
+          }
+        }
+      ],
+      "expectedError": "Invalid Seedance video URL, resolution or token usage"
+    },
+    {
+      "name": "seedance legacy tier cannot be explicitly invalid",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "model": "doubao-seedance-2-5-260628",
+          "taskId": "cgt-1",
+          "state": null
+        },
+        {
+          "id": "cgt-1",
+          "status": "succeeded",
+          "content": {
+            "video_url": "https://cdn.example/v.mp4"
+          },
+          "usage": {
+            "completion_tokens": 40500,
+            "total_tokens": 40500
+          },
+          "resolution": null
+        }
+      ],
+      "expectedError": "Invalid Seedance video URL, resolution or token usage"
+    },
+    {
       "name": "seedance recovered receipt",
       "hook": "parseTaskResult",
       "args": [

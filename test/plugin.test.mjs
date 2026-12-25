@@ -385,6 +385,36 @@ const SEEDANCE_26 = "doubao-seedance-2-6-261215";
 const FLASH_26 = "doubao-seedance-2-6-flash-261215";
 const referenceVideo = { type: "video_url", video_url: { url: "https://x/ref.mp4" }, role: "reference_video" };
 
+test("generic Seedance tasks reserve and validate the duration and ratio actually sent to Ark", () => {
+  for (const model of VIDEOS) {
+    const max = VIDEO_MODELS[model].maxDuration;
+    for (const [seconds, duration, video, wireSeconds, reserved] of [
+      ["5", 10, false, 10, 10], [10, 5, false, 5, 5], [10, undefined, false, 5, 5],
+      [5, -1, false, -1, max], [5, undefined, true, -1, max * 2], [-1, 4, true, 4, max + 4],
+    ]) {
+      const content = video ? [referenceVideo] : [{ type: "text", text: "waves" }];
+      const vendorBody = { model, resolution: "720p", content };
+      if (duration !== undefined) vendorBody.duration = duration;
+      const ctx = driver({ model, seconds, ratio: "4:3", vendorBody });
+      const sent = buildSubmitRequest(ctx).body;
+      assert.equal(sent.duration, wireSeconds);
+      assert.equal(sent.ratio, undefined);
+      assert.equal(extractUsage(ctx).tokens, reserved * 21600);
+      const { state } = parseSubmitResponse(ctx, { body: { id: "same" } });
+      assert.deepEqual(state, { resolution: "720p", maxSeconds: reserved });
+      const q = { model, taskId: "same", state };
+      const tokens = 21600 * reserved;
+      const receipt = { ...meteredVideo, id: "same", usage: { completion_tokens: tokens, total_tokens: tokens } };
+      assert.equal(parseTaskResult(q, receipt).completionTokens, tokens);
+      assert.equal(extractUsageOnComplete(q, {}, receipt).tokens, tokens);
+      assert.throws(() => parseTaskResult(q, { ...receipt, usage: { completion_tokens: tokens + 43200 } }), /usage/);
+    }
+    const invalid = driver({ model, seconds: 5, vendorBody: { model, content: [referenceVideo], duration: max + 1 } });
+    assert.throws(() => extractUsage(invalid), /duration/);
+    assert.throws(() => buildSubmitRequest(invalid), /duration/);
+  }
+});
+
 test("Seedance 2.6 routes and pricing profiles expose exactly the supported output tiers", () => {
   for (const [model, tiers, unsupported] of [
     [SEEDANCE_26, ["720p", "1080p", "4k"], "480p"],
@@ -541,6 +571,60 @@ test("conflicting in-range video counters retry in either order and never yield 
     }
     const retry = { ...meteredVideo, id: q.taskId, usage: { completion_tokens: 108000, total_tokens: 108000 } };
     assert.equal(parseTaskResult(q, retry).completionTokens, 108000);
+  }
+});
+
+test("legacy successes keep the original completion counter when both counts fit the receipt", () => {
+  for (const [resolution, duration, billed] of [["720p", 5, 108000], ["720p", undefined, 108000], ["720p", 10, 216000], ["4k", 5, 972000]]) {
+    for (const total of [1, billed - 1, billed + 1]) {
+      const usage = { completion_tokens: billed, total_tokens: total, tool_usage: { web_search: 1 } };
+      const data = { ...meteredVideo, id: "task-old", resolution, duration, usage };
+      const task = deepFreeze({ task_id: data.id, status: "SUCCESS", data });
+      for (const render of [native.taskStatus, protocols.openai_video.render]) {
+        assert.deepEqual(render({}, task).usage, { ...usage, total_tokens: billed });
+      }
+    }
+  }
+});
+
+test("a public query does not fabricate a billing tier or usage for an unresolved historical conflict", () => {
+  const usage = { completion_tokens: 108000, total_tokens: 1 };
+  for (const render of [native.taskStatus, protocols.openai_video.render]) {
+    for (const resolution of [undefined, null, "8k"]) {
+      const task = { status: "SUCCESS", data: { ...meteredVideo, resolution, usage } };
+      assert.equal(render({}, task).usage, undefined);
+    }
+    const disputed = { ...meteredVideo, duration: 5, usage: { completion_tokens: 194400, total_tokens: 1 } };
+    assert.equal(render({}, { status: "SUCCESS", data: disputed }).usage, undefined);
+    const receipt = { ...meteredVideo, usage: { completion_tokens: 20000000, total_tokens: 194400 } };
+    const result = render({}, { status: "SUCCESS", data: receipt });
+    assert.deepEqual(result.usage, { completion_tokens: 194400, total_tokens: 194400 });
+  }
+});
+
+test("in-flight tasks without plugin state retain the frozen tier and only replace metered tokens", () => {
+  for (const model of VIDEOS) {
+    const q = { model, taskId: "same", state: null };
+    const reply = { id: q.taskId, status: "succeeded", content: meteredVideo.content, usage: { completion_tokens: 108000 } };
+    const result = parseTaskResult(q, reply);
+    assert.equal(result.status, "SUCCESS");
+    assert.deepEqual(extractUsageOnComplete(q, result, reply), { tokens: 108000 });
+    const saved = { ...q, state: { resolution: "720p", maxSeconds: 5 } };
+    assert.deepEqual(extractUsageOnComplete(saved, {}, reply), { tokens: 108000, resolution: "720p" });
+    for (const invalid of [
+      { id: "other" }, { resolution: null }, { resolution: "" }, { resolution: "8k" },
+      { content: { ...reply.content, resolution: [] } }, { content: {} },
+      { usage: { total_tokens: 20000000 } }, { usage: { completion_tokens: 1, total_tokens: 108000 } },
+    ]) {
+      const bad = { ...reply, ...invalid };
+      assert.throws(() => parseTaskResult(q, bad));
+      assert.equal(extractUsageOnComplete(q, {}, bad), null);
+    }
+    const areas = { "480p": 992 * 432, "720p": 1112 * 834, "1080p": 2206 * 946, "4k": 3326 * 2494 };
+    const maximum = Math.max(...VIDEO_MODELS[model].resolutions.map((r) => areas[r]));
+    const peak = Math.ceil(maximum * (2 * VIDEO_MODELS[model].maxDuration + 1) * 24 / 1024);
+    assert.equal(parseTaskResult(q, { ...reply, usage: { total_tokens: peak } }).totalTokens, peak);
+    assert.throws(() => parseTaskResult(q, { ...reply, usage: { total_tokens: peak + 1 } }), /usage/);
   }
 });
 
