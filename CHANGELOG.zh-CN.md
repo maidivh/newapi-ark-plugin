@@ -1,13 +1,13 @@
 ---
 changelogVersion: 1
 plugin: "byaiden_ark"
-version: "1.2.1-local.1"
+version: "1.2.1-local.2"
 locale: "zh-CN"
 ---
 
 # Changelog
 
-## [1.2.1-local.1]
+## [1.2.1-local.2]
 
 ### Added
 
@@ -16,6 +16,8 @@ locale: "zh-CN"
 ### Fixed
 
 - Seedance 请求带参考视频且省略时长时，插件按实际发送的自动时长预留最大输出时长，并在完成后按方舟回执结算。指定宽高比时预估使用对应像素数，方形和 4:3 等预设尺寸匹配对应分辨率。
+- Seedance 回执缺少有效用量时重试查询，结算只接受有效范围内的正整数 Token 数。
+- 预设尺寸按完整宽高匹配，兼容横竖屏。Seedance 2.0、Fast 和 Mini 的 480p 宽屏预扣及价格示例改用 864×496，竖屏使用对应尺寸。
 
 ## [1.2.0]
 

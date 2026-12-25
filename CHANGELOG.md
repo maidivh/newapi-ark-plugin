@@ -1,7 +1,7 @@
 ---
 changelogVersion: 1
 plugin: "byaiden_ark"
-version: "1.2.1-local.1"
+version: "1.2.1-local.2"
 locale: "en"
 translations:
   zh-CN: CHANGELOG.zh-CN.md
@@ -9,7 +9,7 @@ translations:
 
 # Changelog
 
-## [1.2.1-local.1]
+## [1.2.1-local.2]
 
 ### Added
 
@@ -18,6 +18,8 @@ translations:
 ### Fixed
 
 - Seedance requests with reference video and no duration reserve the maximum output duration sent as automatic, then settle on Ark usage. Estimates use the requested aspect ratio and recognize square and 4:3 preset sizes.
+- Seedance retries incomplete usage receipts before settling. Only a positive, bounded integer from Ark can replace the reservation.
+- Preset detection checks both dimensions in either orientation. Seedance 2.0, Fast and Mini use 864×496 for wide 480p estimates and the corresponding portrait size.
 
 ## [1.2.0]
 

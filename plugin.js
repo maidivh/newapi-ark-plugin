@@ -35,7 +35,7 @@ export const meta = {
   "apiVersion": 1,
   "key": "byaiden_ark",
   "name": { "en": "Volcengine Ark", "zh": "火山方舟" },
-  "version": "1.2.1-local.1",
+  "version": "1.2.1-local.2",
   "author": { "name": "ByAiden", "url": "https://github.com/ByAiden" },
   "description": {
     "en": "Volcengine Ark text, embedding, Seedream image and Seedance video models on one channel",
@@ -121,7 +121,7 @@ export const meta = {
       ]
     },
     {
-      "models": ["doubao-seedance-2-5-260628", "doubao-seedance-2-0-260128"],
+      "models": ["doubao-seedance-2-5-260628"],
       "schema": {
         "tokens": { "type": "number", "unit": "token", "description": {"en": "Billing token unit price", "zh": "计费 Token 单价"}},
         "resolution": {
@@ -149,7 +149,7 @@ export const meta = {
       ]
     },
     {
-      "models": ["doubao-seedance-2-5-flash-261115", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615"],
+      "models": ["doubao-seedance-2-5-flash-261115"],
       "schema": {
         "tokens": { "type": "number", "unit": "token", "description": {"en": "Billing token unit price", "zh": "计费 Token 单价"}},
         "resolution": {
@@ -165,6 +165,55 @@ export const meta = {
       },
       "examples": [
         { "label": "480p · 5s", "facts": {"tokens": 48038, "resolution": "480p", "video_input": "none"}},
+        { "label": "720p · 5s", "facts": {"tokens": 108000, "resolution": "720p", "video_input": "none"}},
+        { "label": "720p · 5s (+4s reference video)", "facts": {"tokens": 194400, "resolution": "720p", "video_input": "video"}}
+      ]
+    },
+    {
+      "models": ["doubao-seedance-2-0-260128"],
+      "schema": {
+        "tokens": { "type": "number", "unit": "token", "description": {"en": "Billing token unit price", "zh": "计费 Token 单价"}},
+        "resolution": {
+          "enum": ["480p", "720p", "1080p", "4k"],
+          "enumLabels": {
+            "480p": { "en": "480p", "zh": "480p" },
+            "720p": { "en": "720p", "zh": "720p" },
+            "1080p": { "en": "1080p", "zh": "1080p" },
+            "4k": { "en": "4k", "zh": "4k" }
+          },
+          "description": { "en": "Output video resolution", "zh": "输出视频分辨率" }
+        },
+        "video_input": {
+          "enum": ["none", "video"],
+          "enumLabels": { "none": {"en": "No reference video", "zh": "无参考视频"}, "video": {"en": "With reference video", "zh": "有参考视频"}},
+          "description": { "en": "Reference video input", "zh": "参考视频输入" }
+        }
+      },
+      "examples": [
+        { "label": "480p · 5s", "facts": {"tokens": 50220, "resolution": "480p", "video_input": "none"}},
+        { "label": "720p · 5s", "facts": {"tokens": 108000, "resolution": "720p", "video_input": "none"}},
+        { "label": "1080p · 5s", "facts": {"tokens": 243000, "resolution": "1080p", "video_input": "none"}},
+        { "label": "4k · 5s", "facts": {"tokens": 972000, "resolution": "4k", "video_input": "none"}},
+        { "label": "720p · 5s (+4s reference video)", "facts": {"tokens": 194400, "resolution": "720p", "video_input": "video"}}
+      ]
+    },
+    {
+      "models": ["doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615"],
+      "schema": {
+        "tokens": { "type": "number", "unit": "token", "description": {"en": "Billing token unit price", "zh": "计费 Token 单价"}},
+        "resolution": {
+          "enum": ["480p", "720p"],
+          "enumLabels": { "480p": {"en": "480p", "zh": "480p"}, "720p": {"en": "720p", "zh": "720p"}},
+          "description": { "en": "Output video resolution", "zh": "输出视频分辨率" }
+        },
+        "video_input": {
+          "enum": ["none", "video"],
+          "enumLabels": { "none": {"en": "No reference video", "zh": "无参考视频"}, "video": {"en": "With reference video", "zh": "有参考视频"}},
+          "description": { "en": "Reference video input", "zh": "参考视频输入" }
+        }
+      },
+      "examples": [
+        { "label": "480p · 5s", "facts": {"tokens": 50220, "resolution": "480p", "video_input": "none"}},
         { "label": "720p · 5s", "facts": {"tokens": 108000, "resolution": "720p", "video_input": "none"}},
         { "label": "720p · 5s (+4s reference video)", "facts": {"tokens": 194400, "resolution": "720p", "video_input": "video"}}
       ]
@@ -427,14 +476,15 @@ export const EMBEDDING_MODELS = ["doubao-embedding-vision-251215"];
 // Seedance capabilities from the Ark model documentation, not prices: output
 // resolutions, the longest output duration in seconds (duration -1 lets the
 // model pick a length up to it) and reference video input.
+const SEEDANCE_20_WIDE_480P = [864, 496];
 export const VIDEO_MODELS = {
   "doubao-seedance-2-6-261215": { resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-6-flash-261215": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-0-260128": { resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-0-fast-260128": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
+  "doubao-seedance-2-0-260128": { resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 15, videoInput: true, wide480p: SEEDANCE_20_WIDE_480P },
+  "doubao-seedance-2-0-fast-260128": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true, wide480p: SEEDANCE_20_WIDE_480P },
+  "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true, wide480p: SEEDANCE_20_WIDE_480P },
 };
 
 // Seedream capabilities from the Ark image generation API reference, not prices.
@@ -568,7 +618,7 @@ export function seedanceUsageExamples(profile) {
   specs.push({ label: "720p · 5s (+4s reference video)", resolution: "720p", seconds: 9, video_input: "video" });
   return specs.map((spec) => ({
     label: spec.label,
-    facts: { tokens: Math.round(estimateTokens(spec.seconds, spec.resolution)), resolution: spec.resolution, video_input: spec.video_input },
+    facts: { tokens: Math.round(estimateTokens(spec.seconds, spec.resolution, "16:9", profile)), resolution: spec.resolution, video_input: spec.video_input },
   }));
 }
 
@@ -719,12 +769,16 @@ export function normalizeResolution(value) {
   if (SEEDANCE_RESOLUTIONS.indexOf(raw) >= 0) return raw;
   const parts = raw.replace("*", "x").split("x");
   if (parts.length !== 2) return "720p";
-  // Square and 4:3 presets have shorter long edges than their 16:9 tier.
+  // Only exact presets override the legacy long-edge rule. Equal areas can
+  // have very different dimensions (e.g. 1920x480 and 1280x720).
   const width = Number(parts[0]);
   const height = Number(parts[1]);
   const max = Math.max(width, height);
+  const min = Math.min(width, height);
   for (const resolution of SEEDANCE_RESOLUTIONS) {
-    if (VIDEO_PIXELS[resolution].includes(width * height)) return resolution;
+    for (const dims of VIDEO_SIZES[resolution]) {
+      if (dims[0] === max && dims[1] === min) return resolution;
+    }
   }
   if (max >= 3840) return "4k";
   if (max >= 1920) return "1080p";
@@ -770,22 +824,23 @@ function videoResolution(ctx) {
   return resolution;
 }
 
-// Ark's output pixel counts for 16:9, 4:3, 1:1 and 21:9. Portrait
-// orientations use the same area. Adaptive keeps the 16:9 estimate.
-const VIDEO_PIXELS = {
-  "480p": [854 * 480, 752 * 560, 640 * 640, 992 * 432],
-  "720p": [1280 * 720, 1112 * 834, 960 * 960, 1470 * 630],
-  "1080p": [1920 * 1080, 1664 * 1248, 1440 * 1440, 2206 * 946],
-  "4k": [3840 * 2160, 3326 * 2494, 2880 * 2880, 4398 * 1886],
+// Ark dimensions for 16:9, 4:3, 1:1 and 21:9, with the longer side first.
+// Adaptive keeps the model's 16:9 estimate until Ark reports the actual usage.
+const VIDEO_SIZES = {
+  "480p": [[854, 480], [752, 560], [640, 640], [992, 432]],
+  "720p": [[1280, 720], [1112, 834], [960, 960], [1470, 630]],
+  "1080p": [[1920, 1080], [1664, 1248], [1440, 1440], [2206, 946]],
+  "4k": [[3840, 2160], [3326, 2494], [2880, 2880], [4398, 1886]],
 };
 
-export function estimateTokens(seconds, resolution, ratio) {
-  const pixels = VIDEO_PIXELS[resolution] || VIDEO_PIXELS["720p"];
-  let area = pixels[0];
-  if (ratio === "4:3" || ratio === "3:4") area = pixels[1];
-  if (ratio === "1:1") area = pixels[2];
-  if (ratio === "21:9") area = pixels[3];
-  return (seconds * area * 24) / 1024;
+export function estimateTokens(seconds, resolution, ratio, profile) {
+  const sizes = VIDEO_SIZES[resolution] || VIDEO_SIZES["720p"];
+  let dims = sizes[0];
+  if (ratio === "4:3" || ratio === "3:4") dims = sizes[1];
+  else if (ratio === "1:1") dims = sizes[2];
+  else if (ratio === "21:9") dims = sizes[3];
+  else if (resolution === "480p" && profile && profile.wide480p) dims = profile.wide480p;
+  return (seconds * dims[0] * dims[1] * 24) / 1024;
 }
 
 function imageModelCandidates(ctx) {
@@ -1200,7 +1255,7 @@ export function extractUsage(ctx) {
   const seconds = (duration === -1 ? profile.maxDuration : duration) + (video ? profile.maxDuration : 0);
   const resolution = videoResolution(ctx);
   const ratio = metadata.ratio === undefined ? req.ratio : metadata.ratio;
-  return { tokens: estimateTokens(seconds, resolution, ratio), resolution: resolution, video_input: video ? "video" : "none" };
+  return { tokens: estimateTokens(seconds, resolution, ratio, profile), resolution: resolution, video_input: video ? "video" : "none" };
 }
 
 export function extractUsageOnSubmit(ctx, body) {
@@ -1213,18 +1268,28 @@ export function buildQueryRequest(ctx) {
   return { url: mediaRoot(ctx) + "/api/v3/contents/generations/tasks/" + encodeURIComponent(ctx.taskId), method: "GET", headers: { Accept: "application/json", Authorization: bearer(ctx) } };
 }
 
+// For Ark video, total_tokens is equivalent to completion_tokens. Never
+// coerce booleans, arrays or strings into billable quantities.
+function videoBillingTokens(usage) {
+  if (!isObject(usage)) return 0;
+  const limit = estimateTokens(60, "4k") * 2;
+  for (const tokens of [usage.completion_tokens, usage.total_tokens]) {
+    if (Number.isInteger(tokens) && tokens > 0 && tokens <= limit) return tokens;
+  }
+  return 0;
+}
+
 export function parseTaskResult(ctx, body) {
   if (!isObject(body)) return { status: "UNKNOWN", reason: "unreadable task reply" };
   if (body.status === "queued") return { status: "QUEUED", progress: "10%" };
   if (body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
   if (body.status === "succeeded") {
-    const result = { status: "SUCCESS", progress: "100%", url: isObject(body.content) && body.content.video_url ? body.content.video_url : "" };
-    const usage = body.usage || {};
-    const completionTokens = Number(usage.completion_tokens || 0);
-    const totalTokens = Number(usage.total_tokens || 0);
-    if (Number.isFinite(completionTokens) && completionTokens > 0) result.completionTokens = completionTokens;
-    if (Number.isFinite(totalTokens) && totalTokens > 0) result.totalTokens = totalTokens;
-    return result;
+    const tokens = videoBillingTokens(body.usage);
+    // A terminal success without usage would settle the full reservation.
+    // A parse error retries the same task under the host's polling policy.
+    if (!tokens) fail("Seedance succeeded without valid token usage");
+    const url = isObject(body.content) && body.content.video_url ? body.content.video_url : "";
+    return { status: "SUCCESS", progress: "100%", url: url, completionTokens: tokens, totalTokens: tokens };
   }
   if (body.status === "failed" || body.status === "expired" || body.status === "cancelled") {
     const reason = isObject(body.error) && body.error.message ? body.error.message : body.status;
@@ -1301,11 +1366,9 @@ export function extractUsageOnComplete(task, taskResult, body) {
     return imageUsage(body, imageProfile(task));
   }
   if (!isObject(body) || body.status !== "succeeded") return null;
-  const facts = {};
-  const usage = body.usage || {};
-  let tokens = Number(usage.completion_tokens);
-  if (!Number.isFinite(tokens) || tokens <= 0) tokens = Number(usage.total_tokens);
-  if (Number.isFinite(tokens) && tokens > 0 && tokens <= estimateTokens(60, "4k") * 2) facts.tokens = tokens;
+  const tokens = videoBillingTokens(body.usage);
+  if (!tokens) return null;
+  const facts = { tokens: tokens };
   const content = body.content || {};
   const resolution = trimmed(content.resolution || body.resolution).toLowerCase();
   if (videoProfile(task).resolutions.indexOf(resolution) >= 0) facts.resolution = resolution;

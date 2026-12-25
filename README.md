@@ -112,7 +112,9 @@ OpenAI fields: `prompt`, `seconds` (or `duration`; `-1` lets the model choose), 
 | `doubao-seedance-2-0-fast-260128`, `doubao-seedance-2-0-mini-260615` | 480p, 720p | 4 to 15, or -1 |
 
 - The resolution is always sent (720p when the request names none) so the reservation matches what Ark renders. A request without a duration sends 5 seconds, or -1 when it carries an input video (Ark may treat it as a video edit, which only accepts -1); -1 reserves the longest duration. Reference video requests reserve additional input seconds and settle on actual usage.
-- Downloads go through `GET /v1/videos/{id}/content`; Ark's links are signed and expire after 24 hours.
+- For a width and height in `size`, the plugin matches both dimensions of an Ark preset in either orientation. Other sizes use the long edge. Set the aspect ratio with `ratio`. Seedance 2.0 estimates 480p at 864×496 for 16:9 and 496×864 for 9:16.
+- Settlement uses `usage.completion_tokens` first, then Ark's equivalent `usage.total_tokens`. If neither supplies a valid positive integer, the gateway polls the same task again and withholds the video. Persistent errors lead to failure and refund at the gateway's polling failure limit or task timeout.
+- Downloads go through `GET /v1/videos/{id}/content`. Ark's links are signed and expire after 24 hours.
 
 ## Billing
 

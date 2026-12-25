@@ -86,6 +86,13 @@ const done = { id: "cgt-1", status: "succeeded", content: { video_url: "https://
 add("seedance running", "parseTaskResult", [q, { id: "cgt-1", status: "running" }, { status: 200, headers: {} }]);
 add("seedance succeeded", "parseTaskResult", [q, done, { status: 200, headers: {} }]);
 add("seedance settles on completion tokens", "extractUsageOnComplete", [q, { status: "SUCCESS" }, done]);
+const incomplete = { ...done, usage: { completion_tokens: true, total_tokens: 0 } };
+addError("seedance retries malformed usage", "parseTaskResult", [q, incomplete]);
+addError("seedance retries missing usage", "parseTaskResult", [q, { id: done.id, status: "succeeded", content: done.content }]);
+add("seedance recovers with total tokens", "parseTaskResult", [q, { ...done, usage: { total_tokens: 40500 } }]);
+add("seedance falls back to metered total", "extractUsageOnComplete", [q, { status: "SUCCESS" }, { ...done, usage: { completion_tokens: [1], total_tokens: 40500 } }]);
+add("seedance 2.0 portrait 480p", "extractUsage", [drv({ ...vid, ratio: "9:16", seconds: "5" })]);
+add("seedance same area is not a preset", "extractUsage", [drv({ model: standard26.model, prompt: "sea", size: "1920x480", seconds: "5" })]);
 add("seedance artifacts", "listArtifacts", [{ status: "SUCCESS", model: vid.model, upstreamModel: vid.model, data: done }]);
 add("seedance download", "buildContentRequest", [{ artifactKey: "video", baseUrl: BASE, apiKey: "k", model: vid.model, data: done, clientRequest: { method: "GET" }, upstream: { kind: "vendor" } }]);
 

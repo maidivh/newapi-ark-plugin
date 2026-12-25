@@ -352,7 +352,7 @@ test("openai video request maps onto an Ark task at the Ark host", () => {
       duration: 4,
     });
   }
-  assert.deepEqual(extractUsage(driver(intent.requestBody)), { tokens: estimateTokens(4, "480p"), resolution: "480p", video_input: "none" });
+  assert.deepEqual(extractUsage(driver(intent.requestBody)), { tokens: 40176, resolution: "480p", video_input: "none" });
 });
 
 test("video defaults and limits", () => {
@@ -442,6 +442,70 @@ test("Seedance aspect ratios, mapped endpoints and explicit durations use the fi
   assert.throws(() => videoDecode({ ...input, seconds: 31 }), /seconds/);
   assert.throws(() => videoDecode({ ...input, seconds: 3 }), /seconds/);
   assert.throws(() => buildSubmitRequest(driver(videoDecode({ ...input, size: "2880x2880" }).requestBody)), /resolution/);
+});
+
+test("Seedance matches exact sizes in both orientations and keeps long-edge tiers for other sizes", () => {
+  const model = "doubao-seedance-2-5-260628";
+  for (const [size, expected] of [
+    ["864x496", "480p"], ["960x960", "720p"], ["834*1112", "720p"], ["1664x1248", "1080p"],
+    ["1248x1664", "1080p"], ["1440x1440", "1080p"], ["2494x3326", "4k"], ["2880x2880", "4k"],
+    ["1920x480", "1080p"], ["480x1920", "1080p"], ["1920x481", "1080p"], ["3840x540", "4k"],
+  ]) {
+    const ctx = driver(videoDecode({ model, prompt: "sea", size }).requestBody);
+    assert.equal(buildSubmitRequest(ctx).body.resolution, expected, size);
+    assert.equal(extractUsage(ctx).resolution, expected, size);
+  }
+  const unsupported = driver(videoDecode({ model: FLASH_26, prompt: "sea", size: "3840x540" }).requestBody);
+  assert.throws(() => extractUsage(unsupported), /resolution/);
+  assert.throws(() => buildSubmitRequest(unsupported), /resolution/);
+});
+
+test("Seedance 2.0 wide 480p reservations and pricing examples follow the model's dimensions", () => {
+  for (const model of VIDEOS.filter((name) => VIDEO_MODELS[name].resolutions.includes("480p"))) {
+    const wide = model.startsWith("doubao-seedance-2-0-") ? 864 * 496 : 854 * 480;
+    const example = meta.usageProfiles.find((entry) => entry.models.includes(model)).examples.find((e) => e.facts.resolution === "480p");
+    assert.equal(example.facts.tokens, Math.round(5 * wide * 24 / 1024), model);
+    for (const [ratio, area] of [
+      [undefined, wide], ["adaptive", wide], ["16:9", wide], ["9:16", wide],
+      ["4:3", 752 * 560], ["3:4", 752 * 560], ["1:1", 640 * 640], ["21:9", 992 * 432],
+    ]) {
+      const body = { model, resolution: "480p", duration: 5, ratio };
+      const ark = native.createTask({ body: { kind: "json", value: { ...body, content: [{ type: "text", text: "sea" }] } } });
+      const openai = videoDecode({ ...body, prompt: "sea" });
+      for (const { requestBody } of [ark, openai]) {
+        assert.equal(extractUsage(driver(requestBody, { upstreamModel: "ep-123" })).tokens, 5 * area * 24 / 1024, model);
+      }
+    }
+  }
+  const mapped = driver({ model: "public", resolution: "480p" }, { upstreamModel: VID });
+  assert.equal(extractUsage(mapped).tokens, 50220);
+});
+
+test("Seedance retries an unmetered success without publishing a result or repricing the reservation", () => {
+  for (const model of VIDEOS) {
+    const q = { model, upstreamModel: model };
+    const reply = { status: "succeeded", resolution: "480p", content: { video_url: "https://cdn.example/video.mp4" } };
+    for (const value of [undefined, null, 0, -1, 0.5, true, false, [1], {}, "123", 1e12, Infinity, NaN]) {
+      const invalid = { ...reply, usage: { completion_tokens: value, total_tokens: value } };
+      assert.throws(() => parseTaskResult(q, invalid), /usage/);
+      assert.equal(extractUsageOnComplete(q, {}, invalid), null);
+      const recovered = { ...invalid, usage: { completion_tokens: value, total_tokens: 194400 } };
+      const parsed = parseTaskResult(q, recovered);
+      assert.equal(parsed.status, "SUCCESS");
+      assert.equal(parsed.totalTokens, 194400);
+      assert.equal(extractUsageOnComplete(q, parsed, recovered).tokens, 194400);
+    }
+    assert.throws(() => parseTaskResult(q, reply), /usage/);
+    const complete = { ...reply, resolution: "720p", usage: { completion_tokens: 108000, total_tokens: 200000 } };
+    const parsed = parseTaskResult(q, complete);
+    assert.equal(parsed.completionTokens, 108000);
+    assert.deepEqual(extractUsageOnComplete(q, parsed, complete), { tokens: 108000, resolution: "720p" });
+    for (const status of ["failed", "expired", "cancelled"]) {
+      const failed = { ...complete, status };
+      assert.equal(parseTaskResult(q, failed).status, "FAILURE");
+      assert.equal(extractUsageOnComplete(q, {}, failed), null);
+    }
+  }
 });
 
 test("video task lifecycle", () => {
